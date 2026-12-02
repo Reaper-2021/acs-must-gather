@@ -29,6 +29,10 @@ must-gather bundle as **confidential**:
 | `acs-debug-dump/` | High | Central profiling data and database diagnostics. |
 | `advanced-acs-diagnostics/tls-certs/` | Medium | **Public certificate material only** — private keys are never decoded. |
 | `advanced-acs-diagnostics/vuln-report/` | **High** | Per-image CVE findings and policy violations across the fleet. **Disabled by default** (`GATHER_ADV_VULN_REPORT=false`). Enable only when a support case requires fleet-wide CVE/violation data. Container env **values** in `vuln-mgmt-workloads.json` are redacted to `<redacted>` (keys retained); the raw export is discarded if scrubbing fails. |
+| `advanced-acs-diagnostics/feature-flags/` | Low–Medium | Feature-flag JSON and filtered `ROX_*` env names/values (no secrets intended). |
+| `advanced-acs-diagnostics/virtual-machines/` | Medium | VM inventory / CVE samples and KubeVirt names; guest journals are **not** collected. |
+| `advanced-acs-diagnostics/file-activity/` | Medium | FAM policies and sample FILE_ACCESS alerts may include **file paths**. |
+| `advanced-acs-diagnostics/kev/` | Medium | Capped CISA KEV search hits (not a full fleet export). |
 | `gather.log` | Medium | May reference namespaces, pod names, and endpoint paths. |
 
 **Operational guidance:**

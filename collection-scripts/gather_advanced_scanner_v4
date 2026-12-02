@@ -29,7 +29,8 @@ PF_TIMEOUT="${ADV_SCANNER_V4_TIMEOUT:-${DIAG_TIMEOUT:-30}}"
 LOG_ARGS="$(get_log_collection_args)"
 
 # Log markers that indicate vulnerability-update / definitions activity or trouble.
-VULN_MARKERS='vulnerabilit|updater|definitions|bundle|manifest|load.*vuln|export.*complet|out of date|stale|no such|failed to (load|fetch|update)'
+# RHACS 5.0 also: OSV/VEX suppress, CISA KEV feed, node RPM index paths.
+VULN_MARKERS='vulnerabilit|updater|definitions|bundle|manifest|load.*vuln|export.*complet|out of date|stale|no such|failed to (load|fetch|update)|cisa-kev|OSV|VEX|suppress.*OSV|rpm.*db|node.?index'
 
 while IFS= read -r ns; do
     [[ -z "${ns}" ]] && continue
@@ -43,6 +44,41 @@ while IFS= read -r ns; do
     log_msg "Collecting Scanner V4 diagnostics in ${ns}..."
     ns_dir="${OUT_DIR}/${ns}"
     mkdir -p "${ns_dir}"
+
+    # ---------- RHACS 5.0 Scanner V4-only posture ----------
+    # Legacy StackRox Scanner was removed in 5.0; residual scanner/scanner-db
+    # deployments are unexpected and worth flagging for upgrade cleanup.
+    {
+        echo "# Scanner V4-only posture (RHACS 5.0)"
+        echo "# namespace: ${ns}  generated: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+        echo
+        echo "scanner-v4-indexer: $(resource_exists deployment/scanner-v4-indexer "${ns}" && echo present || echo absent)"
+        echo "scanner-v4-matcher: $(resource_exists deployment/scanner-v4-matcher "${ns}" && echo present || echo absent)"
+        if resource_exists "statefulset/scanner-v4-db" "${ns}" \
+            || resource_exists "deployment/scanner-v4-db" "${ns}"; then
+            echo "scanner-v4-db: present"
+        else
+            echo "scanner-v4-db: absent"
+        fi
+        echo "legacy-scanner: $(resource_exists deployment/scanner "${ns}" && echo PRESENT_UNEXPECTED || echo absent)"
+        echo "legacy-scanner-db: $(resource_exists deployment/scanner-db "${ns}" && echo PRESENT_UNEXPECTED || echo absent)"
+    } > "${ns_dir}/scanner-v4-only-posture.txt" 2>/dev/null || true
+
+    # Matcher OSV/VEX suppress + CISA KEV env (RHACS 5.0 defaults).
+    if resource_exists "deployment/scanner-v4-matcher" "${ns}"; then
+        {
+            echo "# scanner-v4-matcher RHACS 5.0 vuln-feed env"
+            echo "# namespace: ${ns}  generated: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+            echo
+            oc get deployment/scanner-v4-matcher -n "${ns}" -o json 2>/dev/null \
+                | jq -r '
+                    .spec.template.spec.containers[]?
+                    | (.env // [])[]
+                    | select(.name | test("ROX_SCANNER_V4_SUPPRESS_OSV|ROX_CISA_KEV|ROX_SCANNER_V4|ROX_LEGACY_SCANNER"))
+                    | "\(.name)=\(.value // "(from)")"' \
+                || echo "(failed to read matcher env)"
+        } > "${ns_dir}/scanner-v4-matcher-feed-env.txt" 2>/dev/null || true
+    fi
 
     # ---------- pod status table (no port-forward) ----------
     {

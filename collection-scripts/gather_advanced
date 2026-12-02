@@ -22,13 +22,18 @@
 #                                     sensor-upgrader, administration events).
 #   gather_advanced_scanner_v4      - Central-independent Scanner V4 health
 #                                     (indexer/matcher readiness + metrics,
-#                                     pod state, vuln-updater log markers).
+#                                     pod state, vuln-updater log markers,
+#                                     V4-only posture + OSV/VEX suppress).
 #   gather_advanced_vuln_report     - image-scan / CVE and policy-violation
 #                                     snapshot from Central's API, for offline
 #                                     triage (analysis/acs-analyze --image).
 #   gather_advanced_platform        - platform scoping, storage, and startup
 #                                     forensics (db-init log, PVC describe,
 #                                     registry CA, sorted events).
+#   gather_advanced_feature_flags   - /v1/featureflags + RHACS 5.0 CR/env snapshot.
+#   gather_advanced_virtual_machines - VM scanning (VSOCK / scraper /v2 APIs).
+#   gather_advanced_file_activity   - File Activity Monitoring (fact / FAM).
+#   gather_advanced_kev             - CISA KEV capped summary (Matcher + search).
 
 # shellcheck source=collection-scripts/common.sh
 source /usr/bin/common.sh
@@ -52,13 +57,21 @@ mkdir -p "${ADVANCED_DIR}"
     echo "                            sensor-upgrader, and administration events."
     echo "  scanner-v4/             - Central-independent Scanner V4 health"
     echo "                            (indexer/matcher readiness + metrics,"
-    echo "                            pod state, vuln-updater log markers)."
+    echo "                            pod state, vuln-updater log markers,"
+    echo "                            V4-only posture + OSV/VEX suppress)."
     echo "  vuln-report/            - image-scan / CVE and policy-violation"
     echo "                            snapshot from Central's API, for offline"
     echo "                            triage."
     echo "  platform/               - platform scoping, storage, and startup"
     echo "                            forensics (db-init log, PVC describe,"
     echo "                            registry CA, chronological events)."
+    echo "  feature-flags/          - GET /v1/featureflags + RHACS 5.0 CR/env"
+    echo "                            excerpts (VM / FAM / KEV / Scanner V4)."
+    echo "  virtual-machines/       - VM scanning: VSOCK RBAC, KubeVirt samples,"
+    echo "                            Sensor VMScraper logs, /v2/virtualmachines."
+    echo "  file-activity/          - File Activity Monitoring: SecuredCluster"
+    echo "                            FAM mode, fact sidecar, policies/alerts."
+    echo "  kev/                    - CISA KEV capped search + Matcher evidence."
 } > "${ADVANCED_DIR}/README.txt"
 
 PIDS=()
@@ -97,6 +110,30 @@ if [[ "${GATHER_ADV_PLATFORM:-true}" == "true" ]]; then
     /usr/bin/gather_advanced_platform &
     PIDS+=($!)
     log_msg "Launched gather_advanced_platform (PID: ${PIDS[-1]})"
+fi
+
+if [[ "${GATHER_ADV_FEATURE_FLAGS:-true}" == "true" ]]; then
+    /usr/bin/gather_advanced_feature_flags &
+    PIDS+=($!)
+    log_msg "Launched gather_advanced_feature_flags (PID: ${PIDS[-1]})"
+fi
+
+if [[ "${GATHER_ADV_VIRTUAL_MACHINES:-true}" == "true" ]]; then
+    /usr/bin/gather_advanced_virtual_machines &
+    PIDS+=($!)
+    log_msg "Launched gather_advanced_virtual_machines (PID: ${PIDS[-1]})"
+fi
+
+if [[ "${GATHER_ADV_FILE_ACTIVITY:-true}" == "true" ]]; then
+    /usr/bin/gather_advanced_file_activity &
+    PIDS+=($!)
+    log_msg "Launched gather_advanced_file_activity (PID: ${PIDS[-1]})"
+fi
+
+if [[ "${GATHER_ADV_KEV:-true}" == "true" ]]; then
+    /usr/bin/gather_advanced_kev &
+    PIDS+=($!)
+    log_msg "Launched gather_advanced_kev (PID: ${PIDS[-1]})"
 fi
 
 for pid in "${PIDS[@]}"; do

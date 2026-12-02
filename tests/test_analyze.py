@@ -507,5 +507,128 @@ class NodeKernelsTest(unittest.TestCase):
             self.assertEqual(rep.results, [])
 
 
+class FeatureFlagsTest(unittest.TestCase):
+    def test_lists_rhacs5_flags(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            _write(os.path.join(adv, "feature-flags", "featureflags.json"), json.dumps({
+                "featureFlags": [
+                    {"name": "CISA KEV", "envVar": "ROX_CISA_KEV", "enabled": True},
+                    {"name": "Virtual Machines", "envVar": "ROX_VIRTUAL_MACHINES",
+                     "enabled": False},
+                ]
+            }))
+            rep = ACS.Report()
+            ACS.check_feature_flags(adv, rep)
+            self.assertEqual(len(rep.results), 1)
+            self.assertEqual(rep.results[0].status, ACS.INFO)
+            joined = "\n".join(rep.results[0].lines)
+            self.assertIn("CISA KEV: enabled", joined)
+            self.assertIn("Virtual machines: disabled", joined)
+
+    def test_absent_is_silent(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            os.makedirs(adv)
+            rep = ACS.Report()
+            ACS.check_feature_flags(adv, rep)
+            self.assertEqual(rep.results, [])
+
+
+class VirtualMachinesTest(unittest.TestCase):
+    def test_empty_inventory_warns(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            _write(os.path.join(adv, "virtual-machines", "rbac",
+                                "stackrox-vsock-access.yaml"), "kind: ClusterRole\n")
+            _write(os.path.join(adv, "virtual-machines",
+                                "virtualmachines-vms.json"),
+                   json.dumps({"virtualMachines": []}))
+            rep = ACS.Report()
+            ACS.check_virtual_machines(adv, rep)
+            statuses = {r.name: r.status for r in rep.results}
+            self.assertEqual(statuses.get("VM VSOCK RBAC"), ACS.OK)
+            self.assertEqual(statuses.get("Virtual machines"), ACS.WARN)
+
+    def test_missing_vsock_rbac_warns(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            _write(os.path.join(adv, "virtual-machines", "rbac",
+                                "stackrox-vsock-access.yaml.error"),
+                   "not found")
+            rep = ACS.Report()
+            ACS.check_virtual_machines(adv, rep)
+            self.assertEqual(rep.results[0].status, ACS.WARN)
+            self.assertIn("vsock-access", rep.results[0].detail)
+
+
+class FileActivityTest(unittest.TestCase):
+    def test_enabled_without_fact_warns(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            ns = os.path.join(adv, "file-activity", "stackrox")
+            _write(os.path.join(ns, "securedcluster-fileActivityMonitoring.yaml"),
+                   json.dumps({"items": [{
+                       "name": "stackrox-secured-cluster-services",
+                       "fileActivityMonitoring": {"mode": "Enabled"},
+                   }]}))
+            _write(os.path.join(ns, "fact-logs.txt.skipped"), "fact missing")
+            rep = ACS.Report()
+            ACS.check_file_activity(adv, rep)
+            self.assertEqual(rep.results[0].status, ACS.WARN)
+            self.assertIn("fact", rep.results[0].detail.lower())
+
+
+class KevTest(unittest.TestCase):
+    def test_disabled_flag_warns(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            _write(os.path.join(adv, "feature-flags", "featureflags.json"),
+                   json.dumps({"featureFlags": [
+                       {"envVar": "ROX_CISA_KEV", "enabled": False}]}))
+            os.makedirs(os.path.join(adv, "kev"))
+            rep = ACS.Report()
+            ACS.check_kev(adv, rep)
+            self.assertEqual(rep.results[0].status, ACS.WARN)
+            self.assertIn("disabled", rep.results[0].detail)
+
+    def test_search_hits_ok(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            _write(os.path.join(adv, "feature-flags", "featureflags.json"),
+                   json.dumps({"featureFlags": [
+                       {"envVar": "ROX_CISA_KEV", "enabled": True}]}))
+            _write(os.path.join(adv, "kev", "search-cisa-kev.json"),
+                   json.dumps({"results": [{"id": "cve-1"}, {"id": "cve-2"}]}))
+            rep = ACS.Report()
+            ACS.check_kev(adv, rep)
+            self.assertEqual(rep.results[0].status, ACS.OK)
+
+
+class ScannerV4OnlyTest(unittest.TestCase):
+    def test_legacy_residue_warns(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            _write(os.path.join(adv, "scanner-v4", "stackrox",
+                                "scanner-v4-status.txt"), textwrap.dedent("""\
+                === scanner-v4-matcher-x  [scanner-v4-matcher] ===
+                  phase: Running
+                  ready: true
+                  restarts: 0
+                """))
+            _write(os.path.join(adv, "scanner-v4", "stackrox",
+                                "scanner-v4-only-posture.txt"), textwrap.dedent("""\
+                scanner-v4-indexer: present
+                legacy-scanner: PRESENT_UNEXPECTED
+                legacy-scanner-db: absent
+                """))
+            rep = ACS.Report()
+            ACS.check_scanner_v4(adv, rep)
+            names = [r.name for r in rep.results]
+            self.assertIn("Scanner V4-only [stackrox]", names)
+            only = [r for r in rep.results if r.name.startswith("Scanner V4-only")][0]
+            self.assertEqual(only.status, ACS.WARN)
+
+
 if __name__ == "__main__":
     unittest.main()

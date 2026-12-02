@@ -1,7 +1,9 @@
 #!/bin/bash
 
 # ACS Must-Gather - Central Services
-# Collects Central, Scanner V4, Central DB, and related resources.
+# Collects Central, central-worker, central-ocp, Scanner V4, Central DB, and
+# related resources. On RHACS 5.0, pruning and vuln-report scheduling run in
+# central-worker by default, and OCP exposes Central via the central-ocp Service.
 
 # shellcheck source=collection-scripts/common.sh
 source /usr/bin/common.sh
@@ -24,6 +26,32 @@ while IFS= read -r ns; do
     # ---------- Central ----------
     inspect_resource "deployment/central" "${ns}"
 
+    # ---------- central-worker (RHACS 5.0+) ----------
+    if resource_exists "deployment/central-worker" "${ns}"; then
+        log_msg "Found central-worker in ${ns}"
+        inspect_resource "deployment/central-worker" "${ns}"
+    fi
+
+    # ---------- central-ocp Service (OCP serving-cert path, RHACS 5.0+) ----------
+    if resource_exists "service/central-ocp" "${ns}"; then
+        log_msg "Found central-ocp Service in ${ns}"
+        inspect_resource "service/central-ocp" "${ns}"
+        # Public cert metadata only — never dump the private key material.
+        if oc get secret central-ocp-tls -n "${ns}" -o name &>/dev/null; then
+            meta_dir="${MUST_GATHER_DIR}/cluster-scoped-resources/central-ocp/${ns}"
+            mkdir -p "${meta_dir}"
+            oc get secret central-ocp-tls -n "${ns}" -o json 2>/dev/null \
+                | jq '{
+                    name: .metadata.name,
+                    namespace: .metadata.namespace,
+                    type: .type,
+                    annotations: .metadata.annotations,
+                    dataKeys: (.data // {} | keys)
+                  }' > "${meta_dir}/central-ocp-tls-meta.json" 2>/dev/null \
+                || true
+        fi
+    fi
+
     # ---------- Central DB ----------
     if resource_exists "statefulset/central-db" "${ns}"; then
         inspect_resource "statefulset/central-db" "${ns}"
@@ -44,7 +72,7 @@ while IFS= read -r ns; do
         inspect_resource "deployment/scanner-v4-db" "${ns}"
     fi
 
-    # ---------- Legacy Scanner (conditional) ----------
+    # ---------- Legacy Scanner (conditional; unexpected on RHACS 5.0) ----------
     for legacy in scanner scanner-db; do
         if resource_exists "deployment/${legacy}" "${ns}"; then
             log_msg "Found legacy scanner component: ${legacy}"

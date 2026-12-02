@@ -1,0 +1,220 @@
+#!/bin/bash
+
+# ACS Must-Gather - Advanced: File Activity Monitoring (RHACS 5.0)
+#
+# Dual-gate feature: needs ROX_SENSITIVE_FILE_ACTIVITY and SecuredCluster
+# spec.perNode.fileActivityMonitoring.mode=Enabled. Collects CR mode, Collector
+# `fact` sidecar evidence, fact-config, FAM policies, and FILE_ACCESS alerts.
+#
+# Written to advanced-acs-diagnostics/file-activity/:
+#   <ns>/securedcluster-fileActivityMonitoring.yaml
+#   <ns>/collector-fact-container.yaml
+#   <ns>/fact-config.yaml
+#   <ns>/fact-logs.txt
+#   <ns>/collector-containers.txt
+#   dual-gate-notes.txt
+#   policies-file-activity.json
+#   alerts-file-access.json          - capped sample of FILE_ACCESS violations
+#   collection-info.txt
+#
+# Best-effort; always exits 0.
+
+# shellcheck source=collection-scripts/common.sh
+source /usr/bin/common.sh
+
+log_msg "--- gather_advanced_file_activity: starting ---"
+
+OUT_DIR="${MUST_GATHER_DIR}/advanced-acs-diagnostics/file-activity"
+mkdir -p "${OUT_DIR}"
+
+ADV_TIMEOUT="${ADV_FAM_TIMEOUT:-${DIAG_TIMEOUT:-30}}"
+ALERT_LIMIT="${ADV_FAM_ALERT_LIMIT:-200}"
+LOG_ARGS="$(get_log_collection_args)"
+
+{
+    echo "# File Activity Monitoring dual-gate notes"
+    echo "# Generated: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    echo
+    echo "FAM requires BOTH:"
+    echo "  1. Feature flag ROX_SENSITIVE_FILE_ACTIVITY enabled (Central + Sensor),"
+    echo "  2. SecuredCluster CR: spec.perNode.fileActivityMonitoring.mode=Enabled."
+    echo
+    echo "When both are on, the Collector DaemonSet runs a 'fact' sidecar and"
+    echo "mounts ConfigMap fact-config (fact.yml). Policies use category"
+    echo "'File Activity Monitoring'; violations use type FILE_ACCESS"
+    echo "(including ACL_CHANGE / XATTR_CHANGE operations in RHACS 5.0)."
+    echo
+    echo "Cross-check feature-flags/featureflags.json and the per-namespace"
+    echo "artifacts below when policies exist but no violations appear."
+} > "${OUT_DIR}/dual-gate-notes.txt"
+
+# ---------- Per-namespace Collector / CR evidence ----------
+while IFS= read -r ns; do
+    [[ -z "${ns}" ]] && continue
+    # Proceed when Collector or SecuredCluster is present.
+    if ! resource_exists "daemonset/collector" "${ns}" \
+        && ! oc get securedclusters.platform.stackrox.io -n "${ns}" -o name &>/dev/null; then
+        continue
+    fi
+
+    ns_dir="${OUT_DIR}/${ns}"
+    mkdir -p "${ns_dir}"
+    log_msg "Collecting File Activity Monitoring diagnostics in ${ns}..."
+
+    if oc get securedclusters.platform.stackrox.io -n "${ns}" -o name &>/dev/null; then
+        oc get securedclusters.platform.stackrox.io -n "${ns}" -o json 2>/dev/null \
+            | jq '{items: [.items[] | {
+                name: .metadata.name,
+                namespace: .metadata.namespace,
+                fileActivityMonitoring: .spec.perNode.fileActivityMonitoring
+              }]}' > "${ns_dir}/securedcluster-fileActivityMonitoring.yaml" 2>/dev/null \
+            || echo "(failed to read SecuredCluster FAM fields)" \
+                > "${ns_dir}/securedcluster-fileActivityMonitoring.yaml.error"
+    fi
+
+    if resource_exists "daemonset/collector" "${ns}"; then
+        {
+            echo "# Collector DaemonSet containers (look for 'fact')"
+            echo "# namespace: ${ns}"
+            echo "# generated: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+            echo
+            oc get daemonset/collector -n "${ns}" -o json 2>/dev/null \
+                | jq -r '
+                    .spec.template.spec.containers[]?
+                    | "container: \(.name)",
+                      "  image: \(.image)",
+                      "  command: \(.command // [])",
+                      ((.env // [])[]
+                        | select(.name | test("FACT_|ROX_SENSITIVE_FILE"))
+                        | "  env \(.name)=\(.value // "(from)")")' \
+                || echo "(failed to read collector DS)"
+        } > "${ns_dir}/collector-containers.txt" 2>/dev/null || true
+
+        # Extract only the fact container spec when present.
+        oc get daemonset/collector -n "${ns}" -o json 2>/dev/null \
+            | jq '{
+                fact: [.spec.template.spec.containers[]? | select(.name=="fact")],
+                volumes: [.spec.template.spec.volumes[]? | select(.name | test("fact";"i"))]
+              }' > "${ns_dir}/collector-fact-container.yaml" 2>/dev/null || true
+
+        if oc get configmap fact-config -n "${ns}" -o name &>/dev/null; then
+            # Public config only (no secrets).
+            oc get configmap fact-config -n "${ns}" -o yaml \
+                > "${ns_dir}/fact-config.yaml" 2>/dev/null || true
+        else
+            echo "ConfigMap fact-config not found in ${ns}" \
+                > "${ns_dir}/fact-config.yaml.error"
+        fi
+
+        # fact container logs from one running collector pod (if sidecar present).
+        collector_pod=$(oc get pods -n "${ns}" -l app=collector \
+            --field-selector=status.phase=Running \
+            -o jsonpath='{.items[0].metadata.name}' 2>/dev/null) || true
+        if [[ -n "${collector_pod}" ]]; then
+            has_fact=$(oc get pod -n "${ns}" "${collector_pod}" -o jsonpath='{.spec.containers[?(@.name=="fact")].name}' 2>/dev/null) || true
+            if [[ "${has_fact}" == "fact" ]]; then
+                # shellcheck disable=SC2086
+                oc logs -n "${ns}" "${collector_pod}" -c fact --tail=500 ${LOG_ARGS} \
+                    > "${ns_dir}/fact-logs.txt" 2>/dev/null \
+                    || echo "failed to read fact logs" > "${ns_dir}/fact-logs.txt.error"
+            else
+                echo "fact container not present on ${collector_pod} (FAM likely disabled)" \
+                    > "${ns_dir}/fact-logs.txt.skipped"
+            fi
+        fi
+    fi
+done <<< "${ACS_NAMESPACES}"
+
+# ---------- Central API: FAM policies + FILE_ACCESS alerts ----------
+fetch_api() {
+    local path="$1" outfile="$2" label="${3:-$1}"
+    local http_code
+    http_code=$(timeout "${ADV_TIMEOUT}" \
+        curl -sSk -w '%{http_code}' -o "${outfile}" \
+        --config "${CENTRAL_CURL_CONFIG}" \
+        "https://127.0.0.1:${CENTRAL_LOCAL_PORT}${path}" 2>/dev/null) || http_code="000"
+    if [[ "${http_code}" != "200" ]]; then
+        log_msg "  WARNING: ${label} failed (HTTP ${http_code})"
+        {
+            echo "Failed to fetch ${path}"
+            echo "HTTP status: ${http_code}"
+        } > "${outfile}.error"
+        rm -f "${outfile}" 2>/dev/null || true
+        return 1
+    fi
+    return 0
+}
+
+if ! discover_central_pod; then
+    log_msg "WARNING: No running Central pod; FAM API collection skipped."
+    echo "No running Central pod found." > "${OUT_DIR}/collection-error.txt"
+elif ! resolve_central_api_auth; then
+    log_msg "WARNING: Central API credentials unavailable; FAM API collection skipped."
+    central_api_credentials_error > "${OUT_DIR}/collection-error.txt"
+elif ! start_central_port_forward; then
+    log_msg "WARNING: Port-forward failed; FAM API collection skipped."
+    echo "Port-forward to Central failed to establish." > "${OUT_DIR}/collection-error.txt"
+else
+    write_central_curl_config
+    trap cleanup_central_api_session EXIT
+    log_msg "Collecting FAM policies and FILE_ACCESS alerts..."
+
+    # Prefer category query; also keep full categories list for triage.
+    fetch_api "/v1/policycategories" \
+        "${OUT_DIR}/policycategories.json" "policy categories" || true
+    fetch_api "/v1/policies?query=Category%3AFile%20Activity%20Monitoring" \
+        "${OUT_DIR}/policies-file-activity.json" "FAM policies" || true
+    # If category query returns empty/error, fall back to all policies (capped).
+    if [[ ! -f "${OUT_DIR}/policies-file-activity.json" ]] \
+        || [[ "$(jq '.policies // [] | length' "${OUT_DIR}/policies-file-activity.json" 2>/dev/null || echo 0)" == "0" ]]; then
+        tmp="$(mktemp)"
+        if fetch_api "/v1/policies" "${tmp}" "all policies"; then
+            jq '{policies: [.policies[]?
+                | select(
+                    ((.categories // []) | map(ascii_downcase) | index("file activity monitoring"))
+                    or ((.name // "") | test("file activity|file access|file path";"i"))
+                  )]}' "${tmp}" > "${OUT_DIR}/policies-file-activity.json" 2>/dev/null \
+                || cp "${tmp}" "${OUT_DIR}/policies-file-activity-all.json"
+        fi
+        rm -f "${tmp}"
+    fi
+
+    # FILE_ACCESS violations (ACTIVE/ATTEMPTED), capped.
+    page="$(mktemp)"
+    if fetch_api \
+        "/v1/alerts?query=Violation%20State%3AACTIVE%2CATTEMPTED&pagination.limit=${ALERT_LIMIT}" \
+        "${page}" "alerts page"; then
+        jq --argjson lim "${ALERT_LIMIT}" '
+            {
+              alerts: [
+                (.alerts // [])[]
+                | select(
+                    ([.violations[]?.type // empty] | index("FILE_ACCESS"))
+                    or ((.policy.categories // []) | map(ascii_downcase)
+                        | index("file activity monitoring"))
+                    or ((.policy.name // "") | test("file activity|file access";"i"))
+                  )
+              ][0:$lim]
+            }' "${page}" > "${OUT_DIR}/alerts-file-access.json" 2>/dev/null \
+            || echo "failed to filter FILE_ACCESS alerts" > "${OUT_DIR}/alerts-file-access.json.error"
+    fi
+    rm -f "${page}"
+
+    cleanup_central_api_session
+    trap - EXIT
+fi
+
+{
+    echo "source: SecuredCluster CR + Collector fact sidecar + Central FAM APIs"
+    echo "collected-at: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    echo "alert-sample-limit: ${ALERT_LIMIT}"
+    echo
+    echo "artifacts:"
+    echo "  dual-gate-notes.txt"
+    echo "  <ns>/securedcluster-fileActivityMonitoring.yaml"
+    echo "  <ns>/collector-fact-container.yaml / fact-config.yaml / fact-logs*"
+    echo "  policies-file-activity.json"
+    echo "  alerts-file-access.json"
+} > "${OUT_DIR}/collection-info.txt"
+
+log_msg "--- gather_advanced_file_activity: complete ---"

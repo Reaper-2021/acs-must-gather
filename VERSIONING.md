@@ -13,6 +13,8 @@ defaults to the value of `ACS_MUST_GATHER_VERSION` in
 | Tier 2 enterprise hardening | 1.7.0 | BATS, REDUCE_LOGS, CI image scan |
 | Tier 3 StackRox bar | 1.8.0 | ROX_API_TOKEN, integration tests, gitleaks |
 | Vuln-report env scrub | 1.8.1 | Redact container env values in workloads export |
+| Runtime KEY=VALUE toggles | 1.8.2 | `oc adm must-gather -- /usr/bin/gather GATHER_*=…` |
+| RHACS 5.0 alignment | 1.9.0 | VM scanning, FAM, CISA KEV, central-worker/ocp, V4-only |
 
 ## RHACS minor-version tags
 
@@ -21,6 +23,8 @@ triage easier, publish (or pull) an additional tag that names the RHACS minor
 release you validated against:
 
 ```text
+quay.io/<org>/acs-must-gather:1.9.0-rhacs5.0
+quay.io/<org>/acs-must-gather:rhacs-5.0
 quay.io/<org>/acs-must-gather:1.8.0-rhacs4.6
 quay.io/<org>/acs-must-gather:rhacs-4.6
 ```
@@ -42,6 +46,7 @@ Maintain this table when you validate a new RHACS minor:
 |---|---|---|
 | 4.5 | `rhacs-4.5` | 1.6.x – 1.8.x |
 | 4.6 | `rhacs-4.6` | 1.8.0+ |
+| 5.0 | `rhacs-5.0` | 1.9.0+ |
 
 Collectors target stable Central REST paths (`/v1/*`, `/debug/*`) shared across
 recent RHACS releases. Re-test Central API collectors when RHACS deprecates or

@@ -1,0 +1,151 @@
+#!/bin/bash
+
+# ACS Must-Gather - Advanced: Feature Flags & RHACS 5.0 CR Snapshot
+#
+# Captures Central's GET /v1/featureflags plus deployment/CR env excerpts for
+# RHACS 5.0 surfaces (VM scanning, CISA KEV, File Activity Monitoring, Scanner
+# V4 OSV/VEX suppress). Small, always-on, and the shared posture view other
+# 5.0 collectors / analyzer checks reference.
+#
+# Written to advanced-acs-diagnostics/feature-flags/:
+#   featureflags.json              - GET /v1/featureflags
+#   central-env-rhacs5.txt         - Central / central-worker env of interest
+#   sensor-env-rhacs5.txt          - Sensor env of interest (per ACS ns)
+#   matcher-env-rhacs5.txt         - Scanner V4 Matcher env of interest
+#   securedcluster-rhacs5.yaml     - SecuredCluster CR excerpts (FAM / VMs)
+#   central-cr-rhacs5.yaml         - Central CR excerpts (centralWorker, etc.)
+#   collection-info.txt            - provenance
+#
+# Best-effort: failures write .error breadcrumbs; always exits 0.
+
+# shellcheck source=collection-scripts/common.sh
+source /usr/bin/common.sh
+
+log_msg "--- gather_advanced_feature_flags: starting ---"
+
+OUT_DIR="${MUST_GATHER_DIR}/advanced-acs-diagnostics/feature-flags"
+mkdir -p "${OUT_DIR}"
+
+ADV_TIMEOUT="${ADV_FEATURE_FLAGS_TIMEOUT:-${DIAG_TIMEOUT:-30}}"
+
+# Env vars of interest for RHACS 5.0 triage (substring match on NAME=).
+ENV_GREP='ROX_VIRTUAL_MACHINES|ROX_CISA_KEV|ROX_SENSITIVE_FILE_ACTIVITY|ROX_SCANNER_V4|ROX_LEGACY_SCANNER|ROX_CENTRAL_WORKER|ROX_SCANNER_V4_SUPPRESS_OSV|ROX_VM_INDEX'
+
+dump_pod_env() {
+    local ns="$1" label="$2" outfile="$3" title="$4"
+    {
+        echo "# ${title}"
+        echo "# namespace: ${ns}  selector: ${label}"
+        echo "# generated: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+        echo
+        oc get pods -n "${ns}" -l "${label}" \
+            --field-selector=status.phase=Running \
+            -o json 2>/dev/null \
+            | jq -r --arg gre "${ENV_GREP}" '
+                .items[0] as $p
+                | if $p == null then "(no running pod)"
+                  else
+                    "pod: \($p.metadata.name)",
+                    ($p.spec.containers[]?
+                      | "container: \(.name)",
+                        ((.env // [])[]
+                          | select(.name | test($gre))
+                          | "  \(.name)=\(.value // .valueFrom // "(from)")")
+                    )
+                  end' \
+            || echo "(failed to read pod env)"
+    } > "${outfile}" 2>/dev/null || true
+}
+
+# ---------- Central API: feature flags ----------
+if ! discover_central_pod; then
+    log_msg "WARNING: No running Central pod; featureflags API skipped."
+    echo "No running Central pod found." > "${OUT_DIR}/featureflags.json.error"
+else
+    log_msg "Found Central pod: ${CENTRAL_POD} in namespace ${CENTRAL_NS}"
+    if ! resolve_central_api_auth; then
+        log_msg "WARNING: Central API credentials unavailable; featureflags API skipped."
+        central_api_credentials_error > "${OUT_DIR}/featureflags.json.error"
+    elif ! start_central_port_forward; then
+        log_msg "WARNING: Port-forward to Central failed; featureflags API skipped."
+        echo "Port-forward to Central failed to establish." > "${OUT_DIR}/featureflags.json.error"
+    else
+        write_central_curl_config
+        http_code=$(timeout "${ADV_TIMEOUT}" \
+            curl -sSk -w '%{http_code}' -o "${OUT_DIR}/featureflags.json" \
+            --config "${CENTRAL_CURL_CONFIG}" \
+            "https://127.0.0.1:${CENTRAL_LOCAL_PORT}/v1/featureflags" 2>/dev/null) || http_code="000"
+        if [[ "${http_code}" != "200" ]]; then
+            log_msg "  WARNING: /v1/featureflags failed (HTTP ${http_code})"
+            {
+                echo "Failed to fetch /v1/featureflags"
+                echo "HTTP status: ${http_code}"
+            } > "${OUT_DIR}/featureflags.json.error"
+            rm -f "${OUT_DIR}/featureflags.json" 2>/dev/null || true
+        else
+            log_msg "  Collected /v1/featureflags"
+        fi
+        cleanup_central_api_session
+    fi
+
+    dump_pod_env "${CENTRAL_NS}" "app=central" \
+        "${OUT_DIR}/central-env-rhacs5.txt" "Central RHACS 5.0-related env"
+    dump_pod_env "${CENTRAL_NS}" "app=central-worker" \
+        "${OUT_DIR}/central-worker-env-rhacs5.txt" "central-worker RHACS 5.0-related env"
+    dump_pod_env "${CENTRAL_NS}" "app=scanner-v4-matcher" \
+        "${OUT_DIR}/matcher-env-rhacs5.txt" "Scanner V4 Matcher RHACS 5.0-related env"
+fi
+
+# ---------- Per ACS namespace: Sensor env + CRs ----------
+while IFS= read -r ns; do
+    [[ -z "${ns}" ]] && continue
+    ns_dir="${OUT_DIR}/${ns}"
+    mkdir -p "${ns_dir}"
+
+    if resource_exists "deployment/sensor" "${ns}"; then
+        dump_pod_env "${ns}" "app=sensor" \
+            "${ns_dir}/sensor-env-rhacs5.txt" "Sensor RHACS 5.0-related env"
+    fi
+
+    # SecuredCluster CR excerpts (FAM + virtualMachines).
+    if oc get securedclusters.platform.stackrox.io -n "${ns}" -o name &>/dev/null; then
+        oc get securedclusters.platform.stackrox.io -n "${ns}" -o json 2>/dev/null \
+            | jq '{
+                items: [.items[] | {
+                  name: .metadata.name,
+                  namespace: .metadata.namespace,
+                  fileActivityMonitoring: .spec.perNode.fileActivityMonitoring,
+                  virtualMachines: .spec.virtualMachines
+                }]
+              }' > "${ns_dir}/securedcluster-rhacs5.yaml" 2>/dev/null \
+            || echo "(failed to read SecuredCluster CR)" > "${ns_dir}/securedcluster-rhacs5.yaml.error"
+    fi
+
+    # Central CR excerpts (centralWorker, rolloutStrategy).
+    if oc get centrals.platform.stackrox.io -n "${ns}" -o name &>/dev/null; then
+        oc get centrals.platform.stackrox.io -n "${ns}" -o json 2>/dev/null \
+            | jq '{
+                items: [.items[] | {
+                  name: .metadata.name,
+                  namespace: .metadata.namespace,
+                  centralWorker: .spec.centralWorker,
+                  rolloutStrategy: .spec.central.rolloutStrategy,
+                  scannerV4: .spec.scannerV4
+                }]
+              }' > "${ns_dir}/central-cr-rhacs5.yaml" 2>/dev/null \
+            || echo "(failed to read Central CR)" > "${ns_dir}/central-cr-rhacs5.yaml.error"
+    fi
+done <<< "${ACS_NAMESPACES}"
+
+{
+    echo "source: RHACS Central REST API + pod/CR env excerpts"
+    echo "collected-at: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    echo
+    echo "endpoints / artifacts:"
+    echo "  featureflags.json           <- GET /v1/featureflags"
+    echo "  *-env-rhacs5.txt            <- filtered ROX_* env from pods"
+    echo "  securedcluster-rhacs5.yaml  <- FAM + virtualMachines CR excerpts"
+    echo "  central-cr-rhacs5.yaml      <- centralWorker / scannerV4 CR excerpts"
+} > "${OUT_DIR}/collection-info.txt"
+
+log_msg "--- gather_advanced_feature_flags: complete ---"

@@ -622,6 +622,209 @@ def check_scanner_v4(adv, rep):
         else:
             rep.add(f"Scanner V4 [{ns}]", OK, detail)
 
+    # RHACS 5.0: legacy StackRox Scanner residue is unexpected.
+    for posture in glob.glob(os.path.join(adv, "scanner-v4", "*",
+                                          "scanner-v4-only-posture.txt")):
+        ns = os.path.basename(os.path.dirname(posture))
+        txt = read_text(posture) or ""
+        if "legacy-scanner: PRESENT_UNEXPECTED" in txt \
+                or "legacy-scanner-db: PRESENT_UNEXPECTED" in txt:
+            rep.add(f"Scanner V4-only [{ns}]", WARN,
+                    "legacy scanner/scanner-db still present after RHACS 5.0 "
+                    "(unexpected residue)")
+        else:
+            rep.add(f"Scanner V4-only [{ns}]", OK,
+                    "no legacy scanner residue")
+
+
+def _featureflag_enabled(flags_obj, *names):
+    """Return True/False/None for a feature flag by env_var or name."""
+    if not isinstance(flags_obj, dict):
+        return None
+    wanted = {n.lower() for n in names}
+    for ff in flags_obj.get("featureFlags") or flags_obj.get("feature_flags") or []:
+        env = (ff.get("envVar") or ff.get("env_var") or "").lower()
+        name = (ff.get("name") or "").lower()
+        if env in wanted or name in wanted:
+            return bool(ff.get("enabled"))
+    return None
+
+
+def check_feature_flags(adv, rep):
+    """RHACS 5.0 feature-flag posture from feature-flags/featureflags.json."""
+    if not adv:
+        return
+    path = os.path.join(adv, "feature-flags", "featureflags.json")
+    err = os.path.join(adv, "feature-flags", "featureflags.json.error")
+    if not os.path.isfile(path):
+        if os.path.isfile(err) or os.path.isdir(os.path.join(adv, "feature-flags")):
+            rep.add("Feature flags", SKIP, "featureflags.json not collected")
+        return
+    data = read_json(path)
+    if data is None:
+        rep.add("Feature flags", WARN, "featureflags.json unreadable")
+        return
+    checks = [
+        ("ROX_VIRTUAL_MACHINES", "Virtual machines"),
+        ("ROX_CISA_KEV", "CISA KEV"),
+        ("ROX_SENSITIVE_FILE_ACTIVITY", "File activity monitoring"),
+        ("ROX_SCANNER_V4", "Scanner V4"),
+        ("ROX_SCANNER_V4_SUPPRESS_OSV_WITH_RED_HAT_VEX", "OSV/VEX suppress"),
+    ]
+    lines = []
+    for env, label in checks:
+        en = _featureflag_enabled(data, env)
+        if en is None:
+            lines.append(f"{label}: (flag not listed)")
+        else:
+            lines.append(f"{label}: {'enabled' if en else 'disabled'}")
+    rep.add("Feature flags", INFO, f"{len(lines)} RHACS 5.0 flag(s)", lines)
+
+
+def check_virtual_machines(adv, rep):
+    """VM scanning inventory / scraper / VSOCK RBAC signals."""
+    if not adv:
+        return
+    vm_dir = os.path.join(adv, "virtual-machines")
+    if not os.path.isdir(vm_dir):
+        return
+
+    rbac_err = os.path.join(vm_dir, "rbac", "stackrox-vsock-access.yaml.error")
+    rbac_ok = os.path.join(vm_dir, "rbac", "stackrox-vsock-access.yaml")
+    if os.path.isfile(rbac_err) and not os.path.isfile(rbac_ok):
+        rep.add("VM VSOCK RBAC", WARN,
+                "ClusterRole stackrox:vsock-access missing "
+                "(VM scraper cannot dial guest roxagent)")
+    elif os.path.isfile(rbac_ok):
+        rep.add("VM VSOCK RBAC", OK, "stackrox:vsock-access present")
+
+    summary = os.path.join(vm_dir, "virtualmachines-summary.json")
+    vms = os.path.join(vm_dir, "virtualmachines-vms.json")
+    api_err = os.path.join(vm_dir, "collection-error.txt")
+    if os.path.isfile(summary) or os.path.isfile(vms):
+        count = None
+        for path in (vms, summary):
+            if not os.path.isfile(path):
+                continue
+            data = read_json(path)
+            if not isinstance(data, dict):
+                continue
+            for key in ("virtualMachines", "vms", "machines"):
+                if isinstance(data.get(key), list):
+                    count = len(data[key])
+                    break
+            if count is None and "totalVms" in data:
+                count = data.get("totalVms")
+            if count is not None:
+                break
+        if count == 0:
+            rep.add("Virtual machines", WARN,
+                    "VM API reachable but inventory empty "
+                    "(check roxagent / VSOCK / scraper)")
+        elif count is not None:
+            rep.add("Virtual machines", OK, f"inventory entries≈{count}")
+        else:
+            rep.add("Virtual machines", OK, "VM API artifacts present")
+    elif os.path.isfile(api_err):
+        rep.add("Virtual machines", SKIP, "VM API not collected")
+
+    for path in glob.glob(os.path.join(vm_dir, "*", "sensor-vmscraper-summary.txt")):
+        ns = os.path.basename(os.path.dirname(path))
+        txt = read_text(path) or ""
+        if "no VMScraper/VSOCK markers found" in txt:
+            rep.add(f"VM scraper [{ns}]", INFO,
+                    "no VMScraper markers in Sensor logs")
+        elif re.search(r"failed|error|NACK|refused|no such device", txt, re.I):
+            hits = [ln.strip() for ln in txt.splitlines()
+                    if re.search(r"failed|error|NACK|refused|no such device", ln, re.I)]
+            rep.add(f"VM scraper [{ns}]", WARN,
+                    "scraper/VSOCK errors in Sensor logs", hits[:8])
+        else:
+            rep.add(f"VM scraper [{ns}]", OK, "VMScraper markers present")
+
+
+def check_file_activity(adv, rep):
+    """File Activity Monitoring dual-gate + fact sidecar posture."""
+    if not adv:
+        return
+    fam_dir = os.path.join(adv, "file-activity")
+    if not os.path.isdir(fam_dir):
+        return
+
+    for path in glob.glob(os.path.join(fam_dir, "*",
+                                       "securedcluster-fileActivityMonitoring.yaml")):
+        ns = os.path.basename(os.path.dirname(path))
+        data = read_json(path)
+        mode = None
+        if isinstance(data, dict):
+            for item in data.get("items") or []:
+                fam = (item or {}).get("fileActivityMonitoring") or {}
+                mode = fam.get("mode") or mode
+        fact_skip = os.path.join(fam_dir, ns, "fact-logs.txt.skipped")
+        fact_cfg_err = os.path.join(fam_dir, ns, "fact-config.yaml.error")
+        fact_logs = os.path.join(fam_dir, ns, "fact-logs.txt")
+        enabled = isinstance(mode, str) and mode.lower() == "enabled"
+        if enabled and (os.path.isfile(fact_skip) or os.path.isfile(fact_cfg_err)):
+            rep.add(f"File activity [{ns}]", WARN,
+                    f"CR mode={mode} but fact sidecar/config missing "
+                    "(check ROX_SENSITIVE_FILE_ACTIVITY dual-gate)")
+        elif enabled and os.path.isfile(fact_logs):
+            rep.add(f"File activity [{ns}]", OK, f"CR mode={mode}; fact logs present")
+        elif mode:
+            rep.add(f"File activity [{ns}]", INFO, f"CR mode={mode}")
+
+    policies = os.path.join(fam_dir, "policies-file-activity.json")
+    alerts = os.path.join(fam_dir, "alerts-file-access.json")
+    if os.path.isfile(policies):
+        pdata = read_json(policies) or {}
+        npol = len(pdata.get("policies") or [])
+        nalert = 0
+        if os.path.isfile(alerts):
+            adata = read_json(alerts) or {}
+            nalert = len(adata.get("alerts") or [])
+        if npol and nalert == 0:
+            rep.add("File activity alerts", INFO,
+                    f"{npol} FAM policy(ies), 0 FILE_ACCESS alerts in sample "
+                    "(may be healthy or fact not emitting)")
+        elif npol:
+            rep.add("File activity alerts", OK,
+                    f"{npol} FAM policy(ies), {nalert} FILE_ACCESS alert(s) sampled")
+
+
+def check_kev(adv, rep):
+    """CISA KEV flag + capped search summary."""
+    if not adv:
+        return
+    kev_dir = os.path.join(adv, "kev")
+    flags_path = os.path.join(adv, "feature-flags", "featureflags.json")
+    if not os.path.isdir(kev_dir) and not os.path.isfile(flags_path):
+        return
+
+    enabled = None
+    if os.path.isfile(flags_path):
+        enabled = _featureflag_enabled(read_json(flags_path) or {}, "ROX_CISA_KEV")
+
+    search = os.path.join(kev_dir, "search-cisa-kev.json") if os.path.isdir(kev_dir) else ""
+    summary = os.path.join(kev_dir, "kev-summary.txt") if os.path.isdir(kev_dir) else ""
+    if enabled is False:
+        rep.add("CISA KEV", WARN, "ROX_CISA_KEV disabled on Central")
+    elif os.path.isfile(search):
+        data = read_json(search) or {}
+        results = data.get("results") or data.get("entries") or []
+        n = len(results) if isinstance(results, list) else 0
+        if n == 0:
+            rep.add("CISA KEV", INFO,
+                    "flag/search reachable; 0 KEV hits in capped sample")
+        else:
+            rep.add("CISA KEV", OK, f"capped search returned {n} hit slot(s)")
+    elif os.path.isfile(summary):
+        rep.add("CISA KEV", INFO, read_text(summary).splitlines()[0]
+                if read_text(summary) else "summary present")
+    elif enabled is True:
+        rep.add("CISA KEV", SKIP, "ROX_CISA_KEV enabled but search not collected")
+    elif os.path.isdir(kev_dir):
+        rep.add("CISA KEV", SKIP, "KEV artifacts incomplete")
+
 
 # RHACS PostgreSQL databases whose init container prepares a data volume.
 DB_INIT_BASES = ("central-db", "scanner-db", "scanner-v4-db")
@@ -1114,6 +1317,10 @@ def main(argv=None):
     check_collector(adv, rep)
     check_node_kernels(bundle, rep)
     check_scanner_v4(adv, rep)
+    check_feature_flags(adv, rep)
+    check_virtual_machines(adv, rep)
+    check_file_activity(adv, rep)
+    check_kev(adv, rep)
     check_db_init(adv, rep)
     check_sensor_ip_dup(adv, rep)
     check_image_cves(adv, rep, image_filter=args.image)
