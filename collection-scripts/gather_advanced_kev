@@ -102,7 +102,7 @@ else
         } > "${OUT_DIR}/search-cisa-kev.json.error"
         rm -f "${OUT_DIR}/search-cisa-kev.json" 2>/dev/null || true
     else
-        count=$(jq '[.results // .entries // .[]? // empty] | length' \
+        count=$(jq '(.results // .entries // []) | length' \
             "${OUT_DIR}/search-cisa-kev.json" 2>/dev/null || echo "?")
         log_msg "  CISA KEV search returned ~${count} result slot(s) (capped at ${KEV_SEARCH_LIMIT})"
         {

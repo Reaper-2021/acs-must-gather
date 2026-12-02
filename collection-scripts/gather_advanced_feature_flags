@@ -71,6 +71,7 @@ else
         echo "Port-forward to Central failed to establish." > "${OUT_DIR}/featureflags.json.error"
     else
         write_central_curl_config
+        trap cleanup_central_api_session EXIT
         http_code=$(timeout "${ADV_TIMEOUT}" \
             curl -sSk -w '%{http_code}' -o "${OUT_DIR}/featureflags.json" \
             --config "${CENTRAL_CURL_CONFIG}" \
@@ -86,6 +87,7 @@ else
             log_msg "  Collected /v1/featureflags"
         fi
         cleanup_central_api_session
+        trap - EXIT
     fi
 
     dump_pod_env "${CENTRAL_NS}" "app=central" \

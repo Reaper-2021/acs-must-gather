@@ -133,10 +133,16 @@ while IFS= read -r ns; do
             echo "# namespace: ${ns}  pod: ${sensor_pod}"
             echo "# generated: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
             echo
+            # Capture matches first: grep|tail without pipefail exits 0 via
+            # tail even on zero matches, which would hide the breadcrumb.
             # shellcheck disable=SC2086
-            oc logs -n "${ns}" "${sensor_pod}" -c sensor --tail=-1 ${LOG_ARGS} 2>/dev/null \
-                | grep -niE "${VM_SCRAPER_MARKERS}" | tail -200 \
-                || echo "(no VMScraper/VSOCK markers found)"
+            vm_hits=$(oc logs -n "${ns}" "${sensor_pod}" -c sensor --tail=-1 ${LOG_ARGS} 2>/dev/null \
+                | grep -niE "${VM_SCRAPER_MARKERS}" | tail -200) || true
+            if [[ -n "${vm_hits}" ]]; then
+                printf '%s\n' "${vm_hits}"
+            else
+                echo "(no VMScraper/VSOCK markers found)"
+            fi
         } > "${ns_dir}/sensor-vmscraper-summary.txt" 2>/dev/null || true
     else
         echo "no running Sensor pod" > "${ns_dir}/sensor.error"

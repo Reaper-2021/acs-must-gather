@@ -120,6 +120,24 @@ setup_gather_path() {
     [ "$status" -eq 0 ]
 }
 
+@test "gather_advanced_file_activity writes fixture-backed FAM policies" {
+    create_mock_oc "central-abc" "s3cret"
+    chmod +x "${MOCKS_DIR}/curl"
+    setup_collector_path "gather_advanced_file_activity"
+    run bash -c "
+        export PATH='${TEST_TMPDIR}/usr/bin:${TEST_TMPDIR}/mocks:${MOCKS_DIR}:${PATH}'
+        export ACS_NAMESPACES='stackrox'
+        export MUST_GATHER_DIR='${MUST_GATHER_DIR}'
+        export MOCK_CURL_FIXTURES_DIR='${BATS_TEST_DIRNAME}/fixtures/central-api'
+        export DIAG_TIMEOUT='10'
+        gather_advanced_file_activity
+        test -f \"\${MUST_GATHER_DIR}/advanced-acs-diagnostics/file-activity/dual-gate-notes.txt\"
+        test -s \"\${MUST_GATHER_DIR}/advanced-acs-diagnostics/file-activity/policies-file-activity.json\" \
+          -o -s \"\${MUST_GATHER_DIR}/advanced-acs-diagnostics/file-activity/alerts-file-access.json\"
+    "
+    [ "$status" -eq 0 ]
+}
+
 @test "gather_advanced_virtual_machines writes fixture-backed VM APIs" {
     create_mock_oc "central-abc" "s3cret"
     chmod +x "${MOCKS_DIR}/curl"

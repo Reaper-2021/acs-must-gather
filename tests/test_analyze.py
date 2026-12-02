@@ -536,7 +536,7 @@ class FeatureFlagsTest(unittest.TestCase):
 
 
 class VirtualMachinesTest(unittest.TestCase):
-    def test_empty_inventory_warns(self):
+    def test_empty_inventory_is_info(self):
         with tempfile.TemporaryDirectory() as d:
             adv = os.path.join(d, "advanced-acs-diagnostics")
             _write(os.path.join(adv, "virtual-machines", "rbac",
@@ -548,7 +548,7 @@ class VirtualMachinesTest(unittest.TestCase):
             ACS.check_virtual_machines(adv, rep)
             statuses = {r.name: r.status for r in rep.results}
             self.assertEqual(statuses.get("VM VSOCK RBAC"), ACS.OK)
-            self.assertEqual(statuses.get("Virtual machines"), ACS.WARN)
+            self.assertEqual(statuses.get("Virtual machines"), ACS.INFO)
 
     def test_missing_vsock_rbac_warns(self):
         with tempfile.TemporaryDirectory() as d:

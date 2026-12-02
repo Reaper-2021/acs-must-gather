@@ -701,6 +701,11 @@ def check_virtual_machines(adv, rep):
     summary = os.path.join(vm_dir, "virtualmachines-summary.json")
     vms = os.path.join(vm_dir, "virtualmachines-vms.json")
     api_err = os.path.join(vm_dir, "collection-error.txt")
+    vm_flag = None
+    flags_path = os.path.join(adv, "feature-flags", "featureflags.json")
+    if os.path.isfile(flags_path):
+        vm_flag = _featureflag_enabled(read_json(flags_path) or {},
+                                       "ROX_VIRTUAL_MACHINES")
     if os.path.isfile(summary) or os.path.isfile(vms):
         count = None
         for path in (vms, summary):
@@ -718,9 +723,15 @@ def check_virtual_machines(adv, rep):
             if count is not None:
                 break
         if count == 0:
-            rep.add("Virtual machines", WARN,
-                    "VM API reachable but inventory empty "
-                    "(check roxagent / VSOCK / scraper)")
+            if vm_flag is False:
+                rep.add("Virtual machines", INFO,
+                        "inventory empty; ROX_VIRTUAL_MACHINES disabled")
+            else:
+                # Empty can be healthy (no guest VMs) or a scraper break —
+                # INFO unless VSOCK RBAC is also missing (handled above).
+                rep.add("Virtual machines", INFO,
+                        "VM API reachable but inventory empty "
+                        "(no VMs, or check roxagent / VSOCK / scraper)")
         elif count is not None:
             rep.add("Virtual machines", OK, f"inventory entries≈{count}")
         else:
@@ -731,11 +742,14 @@ def check_virtual_machines(adv, rep):
     for path in glob.glob(os.path.join(vm_dir, "*", "sensor-vmscraper-summary.txt")):
         ns = os.path.basename(os.path.dirname(path))
         txt = read_text(path) or ""
-        if "no VMScraper/VSOCK markers found" in txt:
+        body = "\n".join(
+            ln for ln in txt.splitlines()
+            if ln.strip() and not ln.startswith("#"))
+        if "no VMScraper/VSOCK markers found" in txt or not body.strip():
             rep.add(f"VM scraper [{ns}]", INFO,
                     "no VMScraper markers in Sensor logs")
-        elif re.search(r"failed|error|NACK|refused|no such device", txt, re.I):
-            hits = [ln.strip() for ln in txt.splitlines()
+        elif re.search(r"failed|error|NACK|refused|no such device", body, re.I):
+            hits = [ln.strip() for ln in body.splitlines()
                     if re.search(r"failed|error|NACK|refused|no such device", ln, re.I)]
             rep.add(f"VM scraper [{ns}]", WARN,
                     "scraper/VSOCK errors in Sensor logs", hits[:8])

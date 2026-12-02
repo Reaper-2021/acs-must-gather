@@ -179,24 +179,38 @@ else
         rm -f "${tmp}"
     fi
 
-    # FILE_ACCESS violations (ACTIVE/ATTEMPTED), capped.
+    # Prefer a server-side Category query so a busy cluster's first generic
+    # alerts page does not hide FAM hits. Fall back to client-side filter.
     page="$(mktemp)"
+    fam_ok=false
     if fetch_api \
-        "/v1/alerts?query=Violation%20State%3AACTIVE%2CATTEMPTED&pagination.limit=${ALERT_LIMIT}" \
-        "${page}" "alerts page"; then
-        jq --argjson lim "${ALERT_LIMIT}" '
-            {
-              alerts: [
-                (.alerts // [])[]
-                | select(
-                    ([.violations[]?.type // empty] | index("FILE_ACCESS"))
-                    or ((.policy.categories // []) | map(ascii_downcase)
-                        | index("file activity monitoring"))
-                    or ((.policy.name // "") | test("file activity|file access";"i"))
-                  )
-              ][0:$lim]
-            }' "${page}" > "${OUT_DIR}/alerts-file-access.json" 2>/dev/null \
-            || echo "failed to filter FILE_ACCESS alerts" > "${OUT_DIR}/alerts-file-access.json.error"
+        "/v1/alerts?query=Violation%20State%3AACTIVE%2CATTEMPTED%2BCategory%3AFile%20Activity%20Monitoring&pagination.limit=${ALERT_LIMIT}" \
+        "${page}" "FAM category alerts"; then
+        fam_ok=true
+        cp "${page}" "${OUT_DIR}/alerts-file-access.json" 2>/dev/null || fam_ok=false
+    fi
+    if [[ "${fam_ok}" != "true" ]]; then
+        if fetch_api \
+            "/v1/alerts?query=Violation%20State%3AACTIVE%2CATTEMPTED&pagination.limit=${ALERT_LIMIT}" \
+            "${page}" "alerts fallback page"; then
+            jq --argjson lim "${ALERT_LIMIT}" '
+                {
+                  alerts: [
+                    (.alerts // [])[]
+                    | select(
+                        ([.violations[]?.type // empty]
+                          | map(tostring) | map(ascii_upcase)
+                          | index("FILE_ACCESS")
+                          or index("ALERT_VIOLATION_TYPE_FILE_ACCESS"))
+                        or ((.policy.categories // []) | map(ascii_downcase)
+                            | index("file activity monitoring"))
+                        or ((.policy.name // "") | test("file activity|file access";"i"))
+                      )
+                  ][0:$lim]
+                }' "${page}" > "${OUT_DIR}/alerts-file-access.json" 2>/dev/null \
+                || echo "failed to filter FILE_ACCESS alerts" \
+                    > "${OUT_DIR}/alerts-file-access.json.error"
+        fi
     fi
     rm -f "${page}"
 
