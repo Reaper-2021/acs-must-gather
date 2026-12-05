@@ -1,0 +1,10 @@
+{
+  "featureFlags": [
+    {"name": "Virtual Machines", "envVar": "ROX_VIRTUAL_MACHINES", "enabled": true},
+    {"name": "Virtual Machines Enhanced Data Model", "envVar": "ROX_VIRTUAL_MACHINES_ENHANCED_DATA_MODEL", "enabled": true},
+    {"name": "CISA KEV", "envVar": "ROX_CISA_KEV", "enabled": true},
+    {"name": "Sensitive File Activity", "envVar": "ROX_SENSITIVE_FILE_ACTIVITY", "enabled": true},
+    {"name": "Scanner V4", "envVar": "ROX_SCANNER_V4", "enabled": true},
+    {"name": "Suppress OSV with Red Hat VEX", "envVar": "ROX_SCANNER_V4_SUPPRESS_OSV_WITH_RED_HAT_VEX", "enabled": true}
+  ]
+}

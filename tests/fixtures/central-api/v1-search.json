@@ -1,0 +1,6 @@
+{
+  "results": [
+    {"id": "cve-2024-1234", "name": "CVE-2024-1234", "category": "IMAGE_CVE_INFOS"},
+    {"id": "cve-2023-9999", "name": "CVE-2023-9999", "category": "IMAGE_CVE_INFOS"}
+  ]
+}

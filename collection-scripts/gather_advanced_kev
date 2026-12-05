@@ -1,0 +1,140 @@
+#!/bin/bash
+
+# ACS Must-Gather - Advanced: CISA KEV Summary (RHACS 5.0)
+#
+# Small, always-on snapshot of CISA Known Exploited Vulnerabilities posture.
+# Does NOT dump the full fleet CVE export (that remains opt-in via
+# gather_advanced_vuln_report). Collects flag evidence, Matcher env, a capped
+# Central search for CISA KEV:true, and Matcher log markers for the kev feed.
+#
+# Written to advanced-acs-diagnostics/kev/:
+#   search-cisa-kev.json           - GET /v1/search (capped)
+#   matcher-env-cisa-kev.txt
+#   matcher-kev-log-summary.txt
+#   collection-info.txt
+#
+# Cross-check feature-flags/featureflags.json for ROX_CISA_KEV.
+# Best-effort; always exits 0.
+
+# shellcheck source=collection-scripts/common.sh
+source /usr/bin/common.sh
+
+log_msg "--- gather_advanced_kev: starting ---"
+
+OUT_DIR="${MUST_GATHER_DIR}/advanced-acs-diagnostics/kev"
+mkdir -p "${OUT_DIR}"
+
+ADV_TIMEOUT="${ADV_KEV_TIMEOUT:-${DIAG_TIMEOUT:-30}}"
+KEV_SEARCH_LIMIT="${ADV_KEV_SEARCH_LIMIT:-50}"
+LOG_ARGS="$(get_log_collection_args)"
+KEV_MARKERS='cisa-kev|CISA KEV|known exploited|kev enrich|ransomware campaign'
+
+# ---------- Matcher env + log markers ----------
+while IFS= read -r ns; do
+    [[ -z "${ns}" ]] && continue
+    resource_exists "deployment/scanner-v4-matcher" "${ns}" || continue
+
+    ns_dir="${OUT_DIR}/${ns}"
+    mkdir -p "${ns_dir}"
+    log_msg "Collecting CISA KEV Matcher evidence in ${ns}..."
+
+    matcher_pod=$(oc get pods -n "${ns}" -l app=scanner-v4-matcher \
+        --field-selector=status.phase=Running \
+        -o jsonpath='{.items[0].metadata.name}' 2>/dev/null) || true
+    if [[ -z "${matcher_pod}" ]]; then
+        echo "no running scanner-v4-matcher pod" > "${ns_dir}/matcher.error"
+        continue
+    fi
+
+    {
+        echo "# Scanner V4 Matcher CISA KEV / related env"
+        echo "# namespace: ${ns}  pod: ${matcher_pod}"
+        echo "# generated: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+        echo
+        oc get pod -n "${ns}" "${matcher_pod}" -o json 2>/dev/null \
+            | jq -r '
+                .spec.containers[]?
+                | (.env // [])[]
+                | select(.name | test("ROX_CISA_KEV|ROX_SCANNER_V4_SUPPRESS_OSV|ROX_SCANNER_V4"))
+                | "\(.name)=\(.value // "(from)")"' \
+            || echo "(failed to read Matcher env)"
+    } > "${ns_dir}/matcher-env-cisa-kev.txt" 2>/dev/null || true
+
+    {
+        echo "# Matcher KEV / cisa-kev log markers"
+        echo "# namespace: ${ns}  pod: ${matcher_pod}"
+        echo "# generated: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+        echo
+        # shellcheck disable=SC2086
+        kev_hits=$(oc logs -n "${ns}" "${matcher_pod}" --tail=-1 ${LOG_ARGS} 2>/dev/null \
+            | grep -niE "${KEV_MARKERS}" | tail -100) || true
+        if [[ -n "${kev_hits}" ]]; then
+            printf '%s\n' "${kev_hits}"
+        else
+            echo "(no KEV markers found)"
+        fi
+    } > "${ns_dir}/matcher-kev-log-summary.txt" 2>/dev/null || true
+done <<< "${ACS_NAMESPACES}"
+
+# ---------- Central search: CISA KEV:true ----------
+if ! discover_central_pod; then
+    log_msg "WARNING: No running Central pod; KEV search skipped."
+    echo "No running Central pod found." > "${OUT_DIR}/collection-error.txt"
+elif ! resolve_central_api_auth; then
+    log_msg "WARNING: Central API credentials unavailable; KEV search skipped."
+    central_api_credentials_error > "${OUT_DIR}/collection-error.txt"
+elif ! start_central_port_forward; then
+    log_msg "WARNING: Port-forward failed; KEV search skipped."
+    echo "Port-forward to Central failed to establish." > "${OUT_DIR}/collection-error.txt"
+else
+    write_central_curl_config
+    trap cleanup_central_api_session EXIT
+    log_msg "Collecting capped CISA KEV search..."
+
+    # Search label is "CISA KEV" (see stackrox CVEInfo / booleanpolicy fieldnames).
+    path="/v1/search?query=CISA%20KEV%3Atrue&pagination.limit=${KEV_SEARCH_LIMIT}"
+    http_code=$(timeout "${ADV_TIMEOUT}" \
+        curl -sSk -w '%{http_code}' -o "${OUT_DIR}/search-cisa-kev.json" \
+        --config "${CENTRAL_CURL_CONFIG}" \
+        "https://127.0.0.1:${CENTRAL_LOCAL_PORT}${path}" 2>/dev/null) || http_code="000"
+    if [[ "${http_code}" != "200" ]]; then
+        log_msg "  WARNING: CISA KEV search failed (HTTP ${http_code})"
+        {
+            echo "Failed to fetch ${path}"
+            echo "HTTP status: ${http_code}"
+            echo "(empty/404 may mean ROX_CISA_KEV off or RHACS < 5.0)"
+        } > "${OUT_DIR}/search-cisa-kev.json.error"
+        rm -f "${OUT_DIR}/search-cisa-kev.json" 2>/dev/null || true
+    else
+        count=$(jq '(.results // .entries // []) | length' \
+            "${OUT_DIR}/search-cisa-kev.json" 2>/dev/null || echo "?")
+        log_msg "  CISA KEV search returned ~${count} result slot(s) (capped at ${KEV_SEARCH_LIMIT})"
+        {
+            echo "search-limit: ${KEV_SEARCH_LIMIT}"
+            echo "result-slots: ${count}"
+            echo "query: CISA KEV:true"
+            echo "collected-at: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+        } > "${OUT_DIR}/kev-summary.txt"
+    fi
+
+    cleanup_central_api_session
+    trap - EXIT
+fi
+
+{
+    echo "source: Central /v1/search + Scanner V4 Matcher env/logs"
+    echo "collected-at: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    echo "search-limit: ${KEV_SEARCH_LIMIT}"
+    echo
+    echo "artifacts:"
+    echo "  search-cisa-kev.json / kev-summary.txt"
+    echo "  <ns>/matcher-env-cisa-kev.txt"
+    echo "  <ns>/matcher-kev-log-summary.txt"
+    echo
+    echo "privacy:"
+    echo "  This collector is a capped summary only. Full fleet CVE export with"
+    echo "  CISA KEV CSV columns remains behind GATHER_ADV_VULN_REPORT=true."
+    echo "  See also feature-flags/featureflags.json for ROX_CISA_KEV."
+} > "${OUT_DIR}/collection-info.txt"
+
+log_msg "--- gather_advanced_kev: complete ---"

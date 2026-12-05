@@ -26,13 +26,23 @@ jobs:
         run: make lint
 
   test:
-    name: analyzer unit tests
-    runs-on: ubuntu-latest
+    # Keep the check context as "analyzer unit tests (X.Y)" — the main branch
+    # ruleset matches that exact name (do not include the runner OS in name).
+    name: analyzer unit tests (${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         # The analyzer is stdlib-only; test across the supported range.
-        python-version: ["3.9", "3.12", "3.13"]
+        # 3.9 stays on ubuntu-22.04 because ubuntu-latest (26.04+) no longer
+        # provides it via actions/setup-python.
+        include:
+          - python-version: "3.9"
+            os: ubuntu-22.04
+          - python-version: "3.12"
+            os: ubuntu-latest
+          - python-version: "3.13"
+            os: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python ${{ matrix.python-version }}

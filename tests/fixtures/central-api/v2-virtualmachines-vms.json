@@ -1,0 +1,6 @@
+{
+  "virtualMachines": [
+    {"id": "vm-1", "name": "rhel-guest-1", "namespace": "vms"},
+    {"id": "vm-2", "name": "rhel-guest-2", "namespace": "vms"}
+  ]
+}

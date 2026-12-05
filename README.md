@@ -210,6 +210,21 @@ must-gather. Disable the whole layer with `GATHER_ADVANCED=false`.
   (`image-registry-certificates`, which lives outside the ACS namespaces and is
   needed to debug `x509: certificate signed by unknown authority` after a CA
   rotation), and a single chronologically-sorted events file per namespace.
+- **`feature-flags/`** — RHACS 5.0 posture snapshot: `GET /v1/featureflags` plus
+  filtered Central / `central-worker` / Sensor / Matcher `ROX_*` env and
+  Central / SecuredCluster CR excerpts (VM scraper, FAM mode, `centralWorker`,
+  Scanner V4).
+- **`virtual-machines/`** — RHACS 5.0 guest VM scanning triage: `stackrox:vsock-access`
+  RBAC, KubeVirt/HCO samples (when CRDs exist), Sensor `VMScraper` / VSOCK log
+  markers, capped `/v2/virtualmachines` APIs (`vms`, `summary`, CVE sample +
+  per-VM vuln-summary samples), and a guest `roxagent` checklist (must-gather
+  cannot read guest journals).
+- **`file-activity/`** — File Activity Monitoring dual-gate diagnostics:
+  SecuredCluster `perNode.fileActivityMonitoring`, Collector `fact` sidecar /
+  `fact-config`, FAM policies, and a capped `FILE_ACCESS` alert sample.
+- **`kev/`** — CISA KEV capped summary (`CISA KEV:true` search + Matcher env/logs).
+  Full fleet CVE export with KEV CSV columns remains behind
+  `GATHER_ADV_VULN_REPORT=true`.
 
 ## Environment Variables
 
@@ -239,12 +254,24 @@ must-gather. Disable the whole layer with `GATHER_ADVANCED=false`.
 | `GATHER_ADV_SCANNER_V4` | Enable Central-independent Scanner V4 health collection | `true` |
 | `GATHER_ADV_VULN_REPORT` | Enable the image-CVE / violation snapshot from Central's API (high sensitivity — see [SECURITY.md](SECURITY.md)) | `false` |
 | `GATHER_ADV_PLATFORM` | Enable platform scoping, storage & startup forensics (db-init log, PVC describe, registry CA, sorted events) | `true` |
+| `GATHER_ADV_FEATURE_FLAGS` | Enable `/v1/featureflags` + RHACS 5.0 CR/env snapshot | `true` |
+| `GATHER_ADV_VIRTUAL_MACHINES` | Enable VM scanning diagnostics (VSOCK / scraper / `/v2/virtualmachines`) | `true` |
+| `GATHER_ADV_FILE_ACTIVITY` | Enable File Activity Monitoring diagnostics (`fact` / FAM policies/alerts) | `true` |
+| `GATHER_ADV_KEV` | Enable capped CISA KEV search + Matcher evidence | `true` |
 | `ADV_SC_TIMEOUT` | Timeout per secured-cluster endpoint call (seconds) | `DIAG_TIMEOUT` (`30`) |
 | `ADV_FORENSICS_TIMEOUT` | Timeout per forensics call (seconds) | `DIAG_TIMEOUT` (`30`) |
 | `ADV_SCANNER_V4_TIMEOUT` | Timeout per Scanner V4 endpoint call (seconds) | `DIAG_TIMEOUT` (`30`) |
 | `ADV_VULN_TIMEOUT` | Timeout per vuln-report API call (seconds) | `300` |
 | `ADV_VULN_ALERT_STATES` | Violation states to snapshot (comma-separated) | `ACTIVE,ATTEMPTED` |
 | `ADV_PLATFORM_TIMEOUT` | Timeout per platform-forensics log call (seconds) | `DIAG_TIMEOUT` (`30`) |
+| `ADV_FEATURE_FLAGS_TIMEOUT` | Timeout for feature-flags API call (seconds) | `DIAG_TIMEOUT` (`30`) |
+| `ADV_VM_TIMEOUT` | Timeout per VM API call (seconds) | `DIAG_TIMEOUT` (`30`) |
+| `ADV_VM_LIST_LIMIT` | Max VMs / VM CVEs listed in the bundle | `200` |
+| `ADV_VM_SAMPLE_LIMIT` | Max per-VM vuln-summary samples | `5` |
+| `ADV_FAM_TIMEOUT` | Timeout per FAM API call (seconds) | `DIAG_TIMEOUT` (`30`) |
+| `ADV_FAM_ALERT_LIMIT` | Max FILE_ACCESS alerts sampled | `200` |
+| `ADV_KEV_TIMEOUT` | Timeout for CISA KEV search (seconds) | `DIAG_TIMEOUT` (`30`) |
+| `ADV_KEV_SEARCH_LIMIT` | Max CISA KEV search hits | `50` |
 
 ## Analyzing a bundle
 
@@ -307,9 +334,13 @@ advanced-acs-diagnostics/
 ├── secured-cluster-local/<ns>/     # Sensor/Collector/Admission, collected WITHOUT Central
 ├── tls-certs/                      # certificate expiry report
 ├── crash-upgrade-forensics/        # crash + upgrade root-cause artifacts
-├── scanner-v4/                     # Central-independent Scanner V4 triage
-├── vuln-report/                    # image-CVE & policy-violation snapshot
-└── platform/                       # db-init logs, PVC/registry-CA, sorted events
+├── scanner-v4/                     # Central-independent Scanner V4 triage (+ V4-only posture)
+├── vuln-report/                    # image-CVE & policy-violation snapshot (opt-in)
+├── platform/                       # db-init logs, PVC/registry-CA, sorted events
+├── feature-flags/                  # /v1/featureflags + RHACS 5.0 CR/env
+├── virtual-machines/               # VM scanning (VSOCK / scraper / v2 APIs)
+├── file-activity/                  # File Activity Monitoring (fact / FAM)
+└── kev/                            # CISA KEV capped summary
 ```
 
 First, sanity-check the run itself. A healthy collection has **no `.error` files**:

@@ -194,6 +194,11 @@ fetch "/v1/alerts/summary/counts?request.query=${ALERT_QUERY}&group_by=CATEGORY"
     echo "  violations.json          <- GET /v1/alerts?query=Violation State:${ALERT_STATES} (paged)"
     echo "  alerts-summary-counts-*  <- GET /v1/alerts/summary/counts?group_by=CLUSTER|CATEGORY"
     echo
+    echo "RHACS 5.0 notes:"
+    echo "  When ROX_CISA_KEV is enabled, image-cves.csv / report generators may"
+    echo "  include CISA KEV and Known Ransomware Campaign columns. For a small"
+    echo "  always-on KEV sample without this opt-in export, see ../kev/."
+    echo
     echo "privacy:"
     echo "  containers[].config.env[].value redacted to <redacted> (keys retained)"
     echo

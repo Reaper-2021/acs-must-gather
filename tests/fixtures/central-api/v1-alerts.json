@@ -1,0 +1,14 @@
+{
+  "alerts": [
+    {
+      "id": "alert-fam-1",
+      "policy": {
+        "name": "File Activity - Sensitive Paths",
+        "categories": ["File Activity Monitoring"]
+      },
+      "violations": [
+        {"type": "FILE_ACCESS", "message": "ACL change on /etc/shadow"}
+      ]
+    }
+  ]
+}

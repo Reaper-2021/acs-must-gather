@@ -1,0 +1,10 @@
+{
+  "policies": [
+    {
+      "id": "fam-1",
+      "name": "File Activity - Sensitive Paths",
+      "categories": ["File Activity Monitoring"],
+      "disabled": false
+    }
+  ]
+}

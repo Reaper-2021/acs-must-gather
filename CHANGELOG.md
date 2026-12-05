@@ -13,6 +13,34 @@ clusters. It collects three complementary layers of data: **acs-must-gather**
 `roxctl central debug download-diagnostics` bundle), and **acs-debug-dump**
 (Central's `roxctl central debug dump`, including a 30-second CPU profile).
 
+## [1.9.0] - 2026-12-02
+
+### Added Features
+
+- RHACS **5.0** advanced collectors (default on unless noted):
+  - `feature-flags/` — `GET /v1/featureflags` plus Central/Sensor/Matcher env and
+    Central/SecuredCluster CR excerpts for VM / FAM / KEV / Scanner V4.
+  - `virtual-machines/` — VSOCK RBAC, KubeVirt/HCO samples, Sensor VMScraper log
+    markers, capped `/v2/virtualmachines` APIs, and an in-guest `roxagent`
+    checklist (guest journals are not reachable from must-gather).
+  - `file-activity/` — SecuredCluster FAM mode, Collector `fact` sidecar /
+    `fact-config`, FAM policies, and capped `FILE_ACCESS` alerts.
+  - `kev/` — capped `CISA KEV:true` search plus Matcher env/log evidence
+    (full fleet CVE export with KEV columns remains opt-in via
+    `GATHER_ADV_VULN_REPORT`).
+- `gather_central` now inspects `deployment/central-worker` and
+  `service/central-ocp` (plus public `central-ocp-tls` metadata).
+- Scanner V4 collector records **V4-only posture** (legacy scanner residue) and
+  Matcher OSV/VEX / CISA KEV feed env.
+- `acs-analyze` checks for feature flags, virtual machines, file activity,
+  CISA KEV, and Scanner V4-only residue.
+
+### Technical Changes
+
+- Image version bumped to **1.9.0**; VERSIONING matrix adds RHACS **5.0**.
+- CI keeps Python **3.9** on `ubuntu-22.04` (not available on current
+  `ubuntu-latest`) alongside **3.12 / 3.13**.
+
 ## [1.8.2] - 2026-09-18
 
 ### Fixed

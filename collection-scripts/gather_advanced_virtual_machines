@@ -1,0 +1,259 @@
+#!/bin/bash
+
+# ACS Must-Gather - Advanced: Virtual Machine Scanning (RHACS 5.0)
+#
+# Collects diagnostics for RHACS guest VM package scanning (roxagent over VSOCK
+# + Sensor scraper + Scanner V4 index reports + Central /v2/virtualmachines APIs).
+#
+# Written to advanced-acs-diagnostics/virtual-machines/:
+#   virtualmachines-vms.json       - GET /v2/virtualmachines/vms (capped)
+#   virtualmachines-summary.json   - GET /v2/virtualmachines/summary
+#   virtualmachines-cves.json      - GET /v2/virtualmachines/cves (capped sample)
+#   samples/<id>-vuln-summary.json - first N VM vuln summaries
+#   rbac/stackrox-vsock-access.yaml
+#   kubevirt/                      - HCO / KubeVirt / sample VMs (if CRDs exist)
+#   <ns>/sensor-vmscraper-summary.txt
+#   <ns>/sensor-env-virtual-machines.txt
+#   <ns>/securedcluster-virtualMachines.yaml
+#   guest-roxagent-checklist.txt   - what support must collect inside the guest
+#   collection-info.txt
+#
+# Best-effort; always exits 0. Caps list sizes via ADV_VM_LIST_LIMIT.
+
+# shellcheck source=collection-scripts/common.sh
+source /usr/bin/common.sh
+
+log_msg "--- gather_advanced_virtual_machines: starting ---"
+
+OUT_DIR="${MUST_GATHER_DIR}/advanced-acs-diagnostics/virtual-machines"
+mkdir -p "${OUT_DIR}/rbac" "${OUT_DIR}/kubevirt" "${OUT_DIR}/samples"
+
+ADV_TIMEOUT="${ADV_VM_TIMEOUT:-${DIAG_TIMEOUT:-30}}"
+# Cap VM list / CVE list to keep bundles bounded (override for deep dives).
+VM_LIST_LIMIT="${ADV_VM_LIST_LIMIT:-200}"
+VM_SAMPLE_LIMIT="${ADV_VM_SAMPLE_LIMIT:-5}"
+LOG_ARGS="$(get_log_collection_args)"
+
+VM_SCRAPER_MARKERS='VMScraper|dialing roxagent|VirtualMachinesSupported|index report|vsock|VSOCK|roxagent|outcome=forwarded|outcome=unchanged|NACK'
+
+# Guest-side checklist (must-gather cannot reach the guest journal).
+{
+    echo "# Guest roxagent troubleshooting checklist"
+    echo "# Generated: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    echo
+    echo "acs-must-gather runs on the OpenShift cluster and cannot collect logs"
+    echo "from inside guest VMs. For VM scanning failures, also ask the customer:"
+    echo
+    echo "  1. Confirm roxagent is installed (RHEL Quadlet unit roxagent.service)."
+    echo "  2. journalctl -u roxagent.service --no-pager | tail -200"
+    echo "  3. Confirm /dev/vsock exists and VSOCK is enabled on the VM"
+    echo "     (KubeVirt autoattachVSOCK: true; HyperConverged/KubeVirt VSOCK gate)."
+    echo "  4. Confirm Sensor ClusterRole stackrox:vsock-access can get"
+    echo "     virtualmachineinstances/vsock (subresources.kubevirt.io)."
+    echo "  5. Compare feature flags ROX_VIRTUAL_MACHINES and"
+    echo "     ROX_VIRTUAL_MACHINES_ENHANCED_DATA_MODEL (see feature-flags/)."
+} > "${OUT_DIR}/guest-roxagent-checklist.txt"
+
+# ---------- Cluster RBAC for VSOCK ----------
+# Write via temp files: `oc get > out || echo > out.error` still creates an
+# empty `out` before oc fails, which would make the analyzer see both files.
+if oc get clusterrole stackrox:vsock-access -o yaml \
+    > "${OUT_DIR}/rbac/stackrox-vsock-access.yaml.tmp" 2>/dev/null; then
+    mv "${OUT_DIR}/rbac/stackrox-vsock-access.yaml.tmp" \
+        "${OUT_DIR}/rbac/stackrox-vsock-access.yaml"
+else
+    rm -f "${OUT_DIR}/rbac/stackrox-vsock-access.yaml.tmp" \
+        "${OUT_DIR}/rbac/stackrox-vsock-access.yaml"
+    echo "ClusterRole stackrox:vsock-access not found" \
+        > "${OUT_DIR}/rbac/stackrox-vsock-access.yaml.error"
+fi
+if oc get clusterrolebinding stackrox:vsock-access-binding -o yaml \
+    > "${OUT_DIR}/rbac/stackrox-vsock-access-binding.yaml.tmp" 2>/dev/null; then
+    mv "${OUT_DIR}/rbac/stackrox-vsock-access-binding.yaml.tmp" \
+        "${OUT_DIR}/rbac/stackrox-vsock-access-binding.yaml"
+else
+    rm -f "${OUT_DIR}/rbac/stackrox-vsock-access-binding.yaml.tmp" \
+        "${OUT_DIR}/rbac/stackrox-vsock-access-binding.yaml"
+    echo "ClusterRoleBinding stackrox:vsock-access-binding not found" \
+        > "${OUT_DIR}/rbac/stackrox-vsock-access-binding.yaml.error"
+fi
+
+# ---------- KubeVirt / CNV (best-effort; only if CRDs exist) ----------
+if oc api-resources --api-group=kubevirt.io &>/dev/null 2>&1; then
+    oc get kubevirt -A -o yaml > "${OUT_DIR}/kubevirt/kubevirt-crs.yaml" 2>/dev/null || true
+    # Sample VirtualMachines (names + VSOCK device setting), capped.
+    oc get virtualmachines.kubevirt.io -A -o json 2>/dev/null \
+        | jq --argjson lim "${VM_LIST_LIMIT}" '
+            .items |= (.[0:$lim]
+              | map({
+                  name: .metadata.name,
+                  namespace: .metadata.namespace,
+                  autoattachVSOCK: .spec.template.spec.domain.devices.autoattachVSOCK
+                }))' \
+        > "${OUT_DIR}/kubevirt/virtualmachines-sample.json" 2>/dev/null || true
+    oc get virtualmachineinstances.kubevirt.io -A -o json 2>/dev/null \
+        | jq --argjson lim "${VM_LIST_LIMIT}" '
+            .items |= (.[0:$lim]
+              | map({
+                  name: .metadata.name,
+                  namespace: .metadata.namespace,
+                  phase: .status.phase,
+                  autoattachVSOCK: .spec.domain.devices.autoattachVSOCK
+                }))' \
+        > "${OUT_DIR}/kubevirt/virtualmachineinstances-sample.json" 2>/dev/null || true
+else
+    echo "kubevirt.io API group not present on this cluster." \
+        > "${OUT_DIR}/kubevirt/not-present.txt"
+fi
+
+if oc api-resources --api-group=hco.kubevirt.io &>/dev/null 2>&1 \
+    || oc get hyperconverged -A -o name &>/dev/null 2>&1; then
+    oc get hyperconverged -A -o yaml \
+        > "${OUT_DIR}/kubevirt/hyperconverged.yaml" 2>/dev/null || true
+fi
+
+# ---------- Per-namespace Sensor scraper evidence ----------
+while IFS= read -r ns; do
+    [[ -z "${ns}" ]] && continue
+    resource_exists "deployment/sensor" "${ns}" || continue
+
+    ns_dir="${OUT_DIR}/${ns}"
+    mkdir -p "${ns_dir}"
+    log_msg "Collecting VM scraper diagnostics in ${ns}..."
+
+    sensor_pod=$(oc get pods -n "${ns}" -l app=sensor \
+        --field-selector=status.phase=Running \
+        -o jsonpath='{.items[0].metadata.name}' 2>/dev/null) || true
+
+    if [[ -n "${sensor_pod}" ]]; then
+        {
+            echo "# Sensor ROX_VIRTUAL_MACHINES* env"
+            echo "# namespace: ${ns}  pod: ${sensor_pod}"
+            echo "# generated: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+            echo
+            oc get pod -n "${ns}" "${sensor_pod}" -o json 2>/dev/null \
+                | jq -r '
+                    .spec.containers[]?
+                    | select(.name=="sensor")
+                    | (.env // [])[]
+                    | select(.name | startswith("ROX_VIRTUAL_MACHINES")
+                        or startswith("ROX_VM_"))
+                    | "\(.name)=\(.value // "(from)")"' \
+                || echo "(failed to read Sensor env)"
+        } > "${ns_dir}/sensor-env-virtual-machines.txt" 2>/dev/null || true
+
+        {
+            echo "# Sensor VMScraper / VSOCK / roxagent markers"
+            echo "# namespace: ${ns}  pod: ${sensor_pod}"
+            echo "# generated: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+            echo
+            # Capture matches first: grep|tail without pipefail exits 0 via
+            # tail even on zero matches, which would hide the breadcrumb.
+            # shellcheck disable=SC2086
+            vm_hits=$(oc logs -n "${ns}" "${sensor_pod}" -c sensor --tail=-1 ${LOG_ARGS} 2>/dev/null \
+                | grep -niE "${VM_SCRAPER_MARKERS}" | tail -200) || true
+            if [[ -n "${vm_hits}" ]]; then
+                printf '%s\n' "${vm_hits}"
+            else
+                echo "(no VMScraper/VSOCK markers found)"
+            fi
+        } > "${ns_dir}/sensor-vmscraper-summary.txt" 2>/dev/null || true
+    else
+        echo "no running Sensor pod" > "${ns_dir}/sensor.error"
+    fi
+
+    if oc get securedclusters.platform.stackrox.io -n "${ns}" -o name &>/dev/null; then
+        oc get securedclusters.platform.stackrox.io -n "${ns}" -o json 2>/dev/null \
+            | jq '{items: [.items[] | {
+                name: .metadata.name,
+                virtualMachines: .spec.virtualMachines
+              }]}' > "${ns_dir}/securedcluster-virtualMachines.yaml" 2>/dev/null || true
+    fi
+done <<< "${ACS_NAMESPACES}"
+
+# ---------- Central API: /v2/virtualmachines/* ----------
+fetch_api() {
+    local path="$1" outfile="$2" label="${3:-$1}"
+    local http_code
+    http_code=$(timeout "${ADV_TIMEOUT}" \
+        curl -sSk -w '%{http_code}' -o "${outfile}" \
+        --config "${CENTRAL_CURL_CONFIG}" \
+        "https://127.0.0.1:${CENTRAL_LOCAL_PORT}${path}" 2>/dev/null) || http_code="000"
+    if [[ "${http_code}" != "200" ]]; then
+        log_msg "  WARNING: ${label} failed (HTTP ${http_code})"
+        {
+            echo "Failed to fetch ${path}"
+            echo "HTTP status: ${http_code}"
+            echo "(404 often means RHACS < 5.0 or enhanced VM API unavailable)"
+        } > "${outfile}.error"
+        rm -f "${outfile}" 2>/dev/null || true
+        return 1
+    fi
+    return 0
+}
+
+if ! discover_central_pod; then
+    log_msg "WARNING: No running Central pod; VM API collection skipped."
+    echo "No running Central pod found." > "${OUT_DIR}/collection-error.txt"
+elif ! resolve_central_api_auth; then
+    log_msg "WARNING: Central API credentials unavailable; VM API collection skipped."
+    central_api_credentials_error > "${OUT_DIR}/collection-error.txt"
+elif ! start_central_port_forward; then
+    log_msg "WARNING: Port-forward failed; VM API collection skipped."
+    echo "Port-forward to Central failed to establish." > "${OUT_DIR}/collection-error.txt"
+else
+    write_central_curl_config
+    trap cleanup_central_api_session EXIT
+    log_msg "Collecting /v2/virtualmachines APIs..."
+
+    # Enhanced data model (default on in 5.0).
+    fetch_api "/v2/virtualmachines/summary" \
+        "${OUT_DIR}/virtualmachines-summary.json" "VM summary" || true
+    fetch_api "/v2/virtualmachines/vms?pagination.limit=${VM_LIST_LIMIT}" \
+        "${OUT_DIR}/virtualmachines-vms.json" "VM list" || true
+    # Fallback legacy list if enhanced path 404'd.
+    if [[ ! -f "${OUT_DIR}/virtualmachines-vms.json" ]]; then
+        fetch_api "/v2/virtualmachines?pagination.limit=${VM_LIST_LIMIT}" \
+            "${OUT_DIR}/virtualmachines-legacy.json" "VM list (legacy)" || true
+    fi
+    fetch_api "/v2/virtualmachines/cves?pagination.limit=${VM_LIST_LIMIT}" \
+        "${OUT_DIR}/virtualmachines-cves.json" "VM CVEs sample" || true
+
+    # Sample per-VM vuln-summary for the first N IDs.
+    if [[ -f "${OUT_DIR}/virtualmachines-vms.json" ]]; then
+        sample_n=0
+        while IFS= read -r vid; do
+            [[ -z "${vid}" ]] && continue
+            [[ "${sample_n}" -ge "${VM_SAMPLE_LIMIT}" ]] && break
+            safe=$(printf '%s' "${vid}" | tr -c 'A-Za-z0-9._-' '_')
+            fetch_api "/v2/virtualmachines/${vid}/vuln-summary" \
+                "${OUT_DIR}/samples/${safe}-vuln-summary.json" \
+                "VM ${vid} vuln-summary" || true
+            sample_n=$((sample_n + 1))
+        done < <(jq -r '
+            [.virtualMachines // .vms // .machines // []
+              | .[]? | (.id // .vmId // .virtualMachineId // empty)]
+            | .[]' "${OUT_DIR}/virtualmachines-vms.json" 2>/dev/null || true)
+    fi
+    cleanup_central_api_session
+    trap - EXIT
+fi
+
+{
+    echo "source: RHACS Central /v2/virtualmachines + Sensor + KubeVirt (best-effort)"
+    echo "collected-at: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    echo "vm-list-limit: ${VM_LIST_LIMIT}"
+    echo "vm-sample-limit: ${VM_SAMPLE_LIMIT}"
+    echo
+    echo "artifacts:"
+    echo "  virtualmachines-summary.json <- GET /v2/virtualmachines/summary"
+    echo "  virtualmachines-vms.json     <- GET /v2/virtualmachines/vms"
+    echo "  virtualmachines-cves.json    <- GET /v2/virtualmachines/cves (capped)"
+    echo "  samples/*-vuln-summary.json  <- GET /v2/virtualmachines/{id}/vuln-summary"
+    echo "  rbac/                        <- stackrox:vsock-access*"
+    echo "  kubevirt/                    <- KubeVirt/HCO/VMs when CRDs exist"
+    echo "  <ns>/sensor-vmscraper-summary.txt"
+    echo "  guest-roxagent-checklist.txt <- in-guest steps (not collectable here)"
+} > "${OUT_DIR}/collection-info.txt"
+
+log_msg "--- gather_advanced_virtual_machines: complete ---"
