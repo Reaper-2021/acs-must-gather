@@ -32,7 +32,9 @@ jobs:
       fail-fast: false
       matrix:
         # The analyzer is stdlib-only; test across the supported range.
-        python-version: ["3.9", "3.12", "3.13"]
+        # 3.9 dropped: ubuntu-latest (26.04+) no longer provides it via
+        # actions/setup-python.
+        python-version: ["3.10", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python ${{ matrix.python-version }}

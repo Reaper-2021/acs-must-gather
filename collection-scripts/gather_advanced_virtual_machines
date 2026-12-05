@@ -55,14 +55,28 @@ VM_SCRAPER_MARKERS='VMScraper|dialing roxagent|VirtualMachinesSupported|index re
 } > "${OUT_DIR}/guest-roxagent-checklist.txt"
 
 # ---------- Cluster RBAC for VSOCK ----------
-oc get clusterrole stackrox:vsock-access -o yaml \
-    > "${OUT_DIR}/rbac/stackrox-vsock-access.yaml" 2>/dev/null \
-    || echo "ClusterRole stackrox:vsock-access not found" \
+# Write via temp files: `oc get > out || echo > out.error` still creates an
+# empty `out` before oc fails, which would make the analyzer see both files.
+if oc get clusterrole stackrox:vsock-access -o yaml \
+    > "${OUT_DIR}/rbac/stackrox-vsock-access.yaml.tmp" 2>/dev/null; then
+    mv "${OUT_DIR}/rbac/stackrox-vsock-access.yaml.tmp" \
+        "${OUT_DIR}/rbac/stackrox-vsock-access.yaml"
+else
+    rm -f "${OUT_DIR}/rbac/stackrox-vsock-access.yaml.tmp" \
+        "${OUT_DIR}/rbac/stackrox-vsock-access.yaml"
+    echo "ClusterRole stackrox:vsock-access not found" \
         > "${OUT_DIR}/rbac/stackrox-vsock-access.yaml.error"
-oc get clusterrolebinding stackrox:vsock-access-binding -o yaml \
-    > "${OUT_DIR}/rbac/stackrox-vsock-access-binding.yaml" 2>/dev/null \
-    || echo "ClusterRoleBinding stackrox:vsock-access-binding not found" \
+fi
+if oc get clusterrolebinding stackrox:vsock-access-binding -o yaml \
+    > "${OUT_DIR}/rbac/stackrox-vsock-access-binding.yaml.tmp" 2>/dev/null; then
+    mv "${OUT_DIR}/rbac/stackrox-vsock-access-binding.yaml.tmp" \
+        "${OUT_DIR}/rbac/stackrox-vsock-access-binding.yaml"
+else
+    rm -f "${OUT_DIR}/rbac/stackrox-vsock-access-binding.yaml.tmp" \
+        "${OUT_DIR}/rbac/stackrox-vsock-access-binding.yaml"
+    echo "ClusterRoleBinding stackrox:vsock-access-binding not found" \
         > "${OUT_DIR}/rbac/stackrox-vsock-access-binding.yaml.error"
+fi
 
 # ---------- KubeVirt / CNV (best-effort; only if CRDs exist) ----------
 if oc api-resources --api-group=kubevirt.io &>/dev/null 2>&1; then

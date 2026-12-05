@@ -38,6 +38,8 @@ clusters. It collects three complementary layers of data: **acs-must-gather**
 ### Technical Changes
 
 - Image version bumped to **1.9.0**; VERSIONING matrix adds RHACS **5.0**.
+- CI analyzer matrix uses Python **3.10 / 3.12 / 3.13** (3.9 dropped: not
+  available on current `ubuntu-latest` runners).
 
 ## [1.8.2] - 2026-09-18
 

@@ -561,6 +561,19 @@ class VirtualMachinesTest(unittest.TestCase):
             self.assertEqual(rep.results[0].status, ACS.WARN)
             self.assertIn("vsock-access", rep.results[0].detail)
 
+    def test_empty_vsock_yaml_with_error_warns(self):
+        """Regression: oc get > yaml || echo > yaml.error leaves empty yaml."""
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            rbac = os.path.join(adv, "virtual-machines", "rbac")
+            _write(os.path.join(rbac, "stackrox-vsock-access.yaml"), "")
+            _write(os.path.join(rbac, "stackrox-vsock-access.yaml.error"),
+                   "not found")
+            rep = ACS.Report()
+            ACS.check_virtual_machines(adv, rep)
+            self.assertEqual(rep.results[0].status, ACS.WARN)
+            self.assertIn("vsock-access", rep.results[0].detail)
+
 
 class FileActivityTest(unittest.TestCase):
     def test_enabled_without_fact_warns(self):

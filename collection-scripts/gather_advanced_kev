@@ -66,9 +66,13 @@ while IFS= read -r ns; do
         echo "# generated: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
         echo
         # shellcheck disable=SC2086
-        oc logs -n "${ns}" "${matcher_pod}" --tail=-1 ${LOG_ARGS} 2>/dev/null \
-            | grep -niE "${KEV_MARKERS}" | tail -100 \
-            || echo "(no KEV markers found)"
+        kev_hits=$(oc logs -n "${ns}" "${matcher_pod}" --tail=-1 ${LOG_ARGS} 2>/dev/null \
+            | grep -niE "${KEV_MARKERS}" | tail -100) || true
+        if [[ -n "${kev_hits}" ]]; then
+            printf '%s\n' "${kev_hits}"
+        else
+            echo "(no KEV markers found)"
+        fi
     } > "${ns_dir}/matcher-kev-log-summary.txt" 2>/dev/null || true
 done <<< "${ACS_NAMESPACES}"
 

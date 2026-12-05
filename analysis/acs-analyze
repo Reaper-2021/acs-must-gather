@@ -691,7 +691,10 @@ def check_virtual_machines(adv, rep):
 
     rbac_err = os.path.join(vm_dir, "rbac", "stackrox-vsock-access.yaml.error")
     rbac_ok = os.path.join(vm_dir, "rbac", "stackrox-vsock-access.yaml")
-    if os.path.isfile(rbac_err) and not os.path.isfile(rbac_ok):
+    rbac_txt = read_text(rbac_ok) if os.path.isfile(rbac_ok) else ""
+    # .error is authoritative: older collectors could leave an empty .yaml
+    # beside the .error when `oc get > file || echo > file.error` failed.
+    if os.path.isfile(rbac_err) or (os.path.isfile(rbac_ok) and not (rbac_txt or "").strip()):
         rep.add("VM VSOCK RBAC", WARN,
                 "ClusterRole stackrox:vsock-access missing "
                 "(VM scraper cannot dial guest roxagent)")
