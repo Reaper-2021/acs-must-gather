@@ -26,15 +26,16 @@ jobs:
         run: make lint
 
   test:
-    name: analyzer unit tests
+    # Keep the check context as "analyzer unit tests (X.Y)" — the main branch
+    # ruleset matches that exact name (do not include the runner OS in name).
+    name: analyzer unit tests (${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         # The analyzer is stdlib-only; test across the supported range.
         # 3.9 stays on ubuntu-22.04 because ubuntu-latest (26.04+) no longer
-        # provides it via actions/setup-python, and the main branch ruleset
-        # still requires the "analyzer unit tests (3.9)" check context.
+        # provides it via actions/setup-python.
         include:
           - python-version: "3.9"
             os: ubuntu-22.04
