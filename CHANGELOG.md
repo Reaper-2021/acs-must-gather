@@ -21,8 +21,8 @@ clusters. It collects three complementary layers of data: **acs-must-gather**
   StackRox `master`:
   - `compliance/` — compliance triage from both sides. Central's v2 compliance
     API (`/v2/compliance/integrations` for **Compliance Operator integration
-    health per secured cluster**, plus scan configurations, overall stats, a
-    profiles summary, and a capped scan-results snapshot) and the
+    health per secured cluster**, plus scan configurations, overall stats, and
+    a capped scan-results snapshot) and the
     `openshift-compliance` namespace itself (operator pod logs/events via
     `oc adm inspect`, the `compliance.openshift.io` config/status CRs, a
     check-result rollup by status with the failing checks listed, and

@@ -229,7 +229,7 @@ must-gather. Disable the whole layer with `GATHER_ADVANCED=false`.
   Operator) triage, from two sides: Central's v2 compliance API
   (`/v2/compliance/integrations` — **Compliance Operator integration health per
   secured cluster**, the first thing to check when scans are missing or stale —
-  plus scan configurations, overall stats, a profiles summary, and a capped
+  plus scan configurations, overall stats, and a capped
   scan-results snapshot), and the `openshift-compliance` namespace itself
   (operator pod logs/events via `oc adm inspect`, the `compliance.openshift.io`
   config/status CRs — `ScanSettingBinding`, `ScanSetting`, `TailoredProfile`,
