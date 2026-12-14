@@ -729,5 +729,51 @@ class IntegrationsTest(unittest.TestCase):
             self.assertEqual(rep.results, [])
 
 
+class ConnectivityTest(unittest.TestCase):
+    REFUSED = ("common/centralclient: checking central status over HTTP failed: "
+               "pinging Central: connection refused\n")
+
+    def _run(self, summary_text, clusters_json=None):
+        with tempfile.TemporaryDirectory() as d:
+            bundle = os.path.join(d, "quay-io-x-acs-must-gather-sha256-abc")
+            adv = os.path.join(bundle, "advanced-acs-diagnostics")
+            _write(os.path.join(adv, "secured-cluster-local", "stackrox",
+                                "sensor-connectivity-summary.txt"), summary_text)
+            if clusters_json is not None:
+                _write_json(os.path.join(bundle, "acs-diagnostics",
+                                         "central-clusters.json"), clusters_json)
+            rep = ACS.Report()
+            ACS.check_connectivity(adv, bundle, rep)
+            return [r for r in rep.results if r.name.startswith("Sensor connectivity")]
+
+    def test_historical_marker_with_healthy_cluster_warns(self):
+        r = self._run(self.REFUSED, {"clusters": [
+            {"name": "c", "healthStatus": {"sensorHealthStatus": "HEALTHY"}}]})
+        self.assertEqual(r[0].status, ACS.WARN)
+        self.assertIn("historical", r[0].detail)
+
+    def test_marker_with_unhealthy_cluster_fails(self):
+        r = self._run(self.REFUSED, {"clusters": [
+            {"name": "c", "healthStatus": {"sensorHealthStatus": "UNHEALTHY"}}]})
+        self.assertEqual(r[0].status, ACS.FAIL)
+
+    def test_marker_without_cluster_data_fails(self):
+        # Cannot confirm current health (central-clusters.json absent) -> stay FAIL.
+        r = self._run(self.REFUSED, clusters_json=None)
+        self.assertEqual(r[0].status, ACS.FAIL)
+
+    def test_mixed_health_fails(self):
+        # Any unhealthy cluster keeps the FAIL (do not mask a real problem).
+        r = self._run(self.REFUSED, {"clusters": [
+            {"name": "a", "healthStatus": {"sensorHealthStatus": "HEALTHY"}},
+            {"name": "b", "healthStatus": {"sensorHealthStatus": "UNHEALTHY"}}]})
+        self.assertEqual(r[0].status, ACS.FAIL)
+
+    def test_established_no_marker_ok(self):
+        r = self._run("Established connection to Central\n", {"clusters": [
+            {"name": "c", "healthStatus": {"sensorHealthStatus": "HEALTHY"}}]})
+        self.assertEqual(r[0].status, ACS.OK)
+
+
 if __name__ == "__main__":
     unittest.main()
