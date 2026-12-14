@@ -20,7 +20,6 @@
 #   integrations.json              - GET /v2/compliance/integrations (operator health)
 #   scan-configurations.json       - GET /v2/compliance/scan/configurations
 #   scan-stats-overall-cluster.json- GET /v2/compliance/scan/stats/overall/cluster
-#   profiles-summary.json          - GET /v2/compliance/profiles/summary
 #   scan-results.json              - GET /v2/compliance/scan/results (capped)
 #   operator/                      - compliance.openshift.io CRs + check-result rollup
 #   collection-info.txt            - source endpoints + provenance
@@ -93,12 +92,10 @@ else
     fetch "/v2/compliance/scan/stats/overall/cluster" \
         "${OUT_DIR}/scan-stats-overall-cluster.json" "compliance overall stats" || true
 
-    log_msg "Collecting compliance profiles summary"
-    fetch "/v2/compliance/profiles/summary" "${OUT_DIR}/profiles-summary.json" \
-        "compliance profiles summary" || true
-
     log_msg "Collecting capped compliance scan results (limit ${RESULT_LIMIT})"
-    fetch "/v2/compliance/scan/results?query.pagination.limit=${RESULT_LIMIT}" \
+    # RawQuery carries pagination as a top-level field (not nested under query),
+    # so the gateway query parameter is pagination.limit.
+    fetch "/v2/compliance/scan/results?pagination.limit=${RESULT_LIMIT}" \
         "${OUT_DIR}/scan-results.json" "compliance scan results" || true
 
     cleanup_central_api_session
@@ -176,7 +173,6 @@ fi
     echo "  integrations.json              <- GET /v2/compliance/integrations"
     echo "  scan-configurations.json       <- GET /v2/compliance/scan/configurations"
     echo "  scan-stats-overall-cluster.json<- GET /v2/compliance/scan/stats/overall/cluster"
-    echo "  profiles-summary.json          <- GET /v2/compliance/profiles/summary"
     echo "  scan-results.json              <- GET /v2/compliance/scan/results (capped)"
     echo "  operator/                      <- compliance.openshift.io CRs + check rollup"
     echo
