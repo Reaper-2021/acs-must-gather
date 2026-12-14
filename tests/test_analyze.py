@@ -835,5 +835,122 @@ class VulnReportPostureTest(unittest.TestCase):
             self.assertTrue(any("cap" in l.lower() for l in r.lines))
 
 
+class CentralApiHealthTest(unittest.TestCase):
+    CORE = ["central-metadata.json", "central-clusters.json",
+            "central-db-status.json", "central-upgrade-status.json"]
+
+    def _diag(self, d):
+        diag = os.path.join(d, "bundle", "acs-diagnostics")
+        os.makedirs(diag, exist_ok=True)
+        return os.path.join(d, "bundle")
+
+    def _result(self, rep):
+        hits = [r for r in rep.results if r.name == "Central API reachability"]
+        return hits[0] if hits else None
+
+    def test_not_attempted_is_silent(self):
+        with tempfile.TemporaryDirectory() as d:
+            bundle = self._diag(d)
+            rep = ACS.Report()
+            ACS.check_central_api_health(bundle, rep)
+            self.assertIsNone(self._result(rep))
+
+    def test_all_core_present_is_ok(self):
+        with tempfile.TemporaryDirectory() as d:
+            bundle = self._diag(d)
+            for fn in self.CORE:
+                _write_json(os.path.join(bundle, "acs-diagnostics", fn), {"x": 1})
+            rep = ACS.Report()
+            ACS.check_central_api_health(bundle, rep)
+            self.assertEqual(self._result(rep).status, ACS.OK)
+
+    def test_all_core_failed_is_fail_with_http000(self):
+        with tempfile.TemporaryDirectory() as d:
+            bundle = self._diag(d)
+            diag = os.path.join(bundle, "acs-diagnostics")
+            for fn in self.CORE:  # empty stub + .error = attempted, got nothing
+                _write(os.path.join(diag, fn), "")
+                _write(os.path.join(diag, fn + ".error"), "Failed to collect")
+            _write(os.path.join(bundle, "acs-debug-dump", "collection-error.txt"),
+                   "Failed to download debug dump\nHTTP status: 000\n")
+            rep = ACS.Report()
+            ACS.check_central_api_health(bundle, rep)
+            r = self._result(rep)
+            self.assertEqual(r.status, ACS.FAIL)
+            self.assertTrue(any("000" in l for l in r.lines))
+            self.assertTrue(any("ROX_API_TOKEN" in l for l in r.lines))
+
+    def test_partial_failure_is_warn(self):
+        with tempfile.TemporaryDirectory() as d:
+            bundle = self._diag(d)
+            diag = os.path.join(bundle, "acs-diagnostics")
+            _write_json(os.path.join(diag, "central-metadata.json"), {"v": 1})
+            _write_json(os.path.join(diag, "central-clusters.json"), {"c": []})
+            _write(os.path.join(diag, "central-db-status.json"), "")
+            _write(os.path.join(diag, "central-db-status.json.error"), "boom")
+            rep = ACS.Report()
+            ACS.check_central_api_health(bundle, rep)
+            self.assertEqual(self._result(rep).status, ACS.WARN)
+
+
+class ReportConfigPostureTest(unittest.TestCase):
+    def _adv(self, d, cfgs):
+        adv = os.path.join(d, "advanced-acs-diagnostics")
+        _write_json(os.path.join(adv, "integrations",
+                                 "report-configurations.json"),
+                    {"reportConfigs": cfgs})
+        return adv
+
+    def _result(self, rep):
+        hits = [r for r in rep.results if r.name == "Report config posture"]
+        return hits[0] if hits else None
+
+    def test_absent_is_silent(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            os.makedirs(os.path.join(adv, "integrations"))
+            rep = ACS.Report()
+            ACS.check_report_config_posture(adv, rep)
+            self.assertIsNone(self._result(rep))
+
+    def test_unscoped_all_sev_both_warns(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = self._adv(d, [{"name": "everything",
+                                 "vulnReportFilters": {"fixability": "BOTH",
+                                                       "severities": []}}])
+            rep = ACS.Report()
+            ACS.check_report_config_posture(adv, rep)
+            r = self._result(rep)
+            self.assertEqual(r.status, ACS.WARN)
+            self.assertTrue(any("no Collection scope" in l for l in r.lines))
+            self.assertTrue(any("includes non-fixable" in l for l in r.lines))
+
+    def test_well_scoped_is_info(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = self._adv(d, [{
+                "name": "app-crit",
+                "vulnReportFilters": {
+                    "fixability": "FIXABLE",
+                    "severities": ["CRITICAL_VULNERABILITY_SEVERITY",
+                                   "IMPORTANT_VULNERABILITY_SEVERITY"]},
+                "resourceScope": {"collectionScope": {"collectionId": "abc"}}}])
+            rep = ACS.Report()
+            ACS.check_report_config_posture(adv, rep)
+            self.assertEqual(self._result(rep).status, ACS.INFO)
+
+    def test_snake_case_keys_parsed(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = self._adv(d, [{
+                "name": "snake",
+                "vuln_report_filters": {
+                    "fixability": "FIXABLE",
+                    "severities": ["CRITICAL_VULNERABILITY_SEVERITY"]},
+                "resource_scope": {"collection_scope": {"collection_id": "x"}}}])
+            rep = ACS.Report()
+            ACS.check_report_config_posture(adv, rep)
+            # scoped + fixable + single severity -> no risk flags -> INFO
+            self.assertEqual(self._result(rep).status, ACS.INFO)
+
+
 if __name__ == "__main__":
     unittest.main()
