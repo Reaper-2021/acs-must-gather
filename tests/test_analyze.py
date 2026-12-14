@@ -775,5 +775,65 @@ class ConnectivityTest(unittest.TestCase):
         self.assertEqual(r[0].status, ACS.OK)
 
 
+class VulnReportPostureTest(unittest.TestCase):
+    def _mk(self, d, lines):
+        adv = os.path.join(d, "advanced-acs-diagnostics")
+        _write(os.path.join(adv, "vuln-report", "vuln-mgmt-workloads.json"),
+               "\n".join(lines) + "\n")
+        return adv
+
+    def test_absent_is_silent(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            os.makedirs(adv)
+            rep = ACS.Report()
+            ACS.check_vuln_report_posture(adv, rep)
+            self.assertEqual(rep.results, [])
+
+    def test_platform_dominated_warns(self):
+        with tempfile.TemporaryDirectory() as d:
+            lines = [_workload_line("myapp", "a", "img-app",
+                     [_vuln("CVE-A", "IMPORTANT_VULNERABILITY_SEVERITY", "1.1")])]
+            for i in range(9):  # 9 platform rows + 1 app row -> 90% platform
+                lines.append(_workload_line("openshift-x", f"p{i}", "img-plat",
+                             [_vuln(f"CVE-P{i}", "LOW_VULNERABILITY_SEVERITY")]))
+            rep = ACS.Report()
+            ACS.check_vuln_report_posture(self._mk(d, lines), rep)
+            r = [x for x in rep.results if x.name == "Vuln report posture"][0]
+            self.assertEqual(r.status, ACS.WARN)
+            self.assertIn("distinct", r.detail)
+
+    def test_actionable_counts_app_fixable_critical_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            lines = [
+                _workload_line("myapp", "a", "img1", [
+                    _vuln("CVE-1", "CRITICAL_VULNERABILITY_SEVERITY", "1.1"),  # actionable
+                    _vuln("CVE-2", "LOW_VULNERABILITY_SEVERITY", "1.1")]),      # not crit/imp
+                _workload_line("openshift-x", "p", "img2", [
+                    _vuln("CVE-3", "CRITICAL_VULNERABILITY_SEVERITY", "1.1")]),  # platform
+            ]
+            rep = ACS.Report()
+            ACS.check_vuln_report_posture(self._mk(d, lines), rep)
+            r = [x for x in rep.results if x.name == "Vuln report posture"][0]
+            self.assertTrue(any("actionable" in l and ": 1" in l for l in r.lines))
+
+    def test_row_cap_truncation_warns(self):
+        with tempfile.TemporaryDirectory() as d:
+            lines = [_workload_line("myapp", "a", "img1", [
+                _vuln("CVE-1", "IMPORTANT_VULNERABILITY_SEVERITY", "1.1"),
+                _vuln("CVE-2", "IMPORTANT_VULNERABILITY_SEVERITY", "1.1")])]
+            adv = self._mk(d, lines)
+            orig = ACS.REPORT_ROW_CAP
+            try:
+                ACS.REPORT_ROW_CAP = 2  # 2 rows -> at cap
+                rep = ACS.Report()
+                ACS.check_vuln_report_posture(adv, rep)
+            finally:
+                ACS.REPORT_ROW_CAP = orig
+            r = [x for x in rep.results if x.name == "Vuln report posture"][0]
+            self.assertEqual(r.status, ACS.WARN)
+            self.assertTrue(any("cap" in l.lower() for l in r.lines))
+
+
 if __name__ == "__main__":
     unittest.main()

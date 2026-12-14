@@ -13,6 +13,25 @@ clusters. It collects three complementary layers of data: **acs-must-gather**
 `roxctl central debug download-diagnostics` bundle), and **acs-debug-dump**
 (Central's `roxctl central debug dump`, including a 30-second CPU profile).
 
+## [1.10.2] - 2026-12-14
+
+### Added
+
+- `acs-analyze` (analyzer-only; host-side tooling, **no image change**): new
+  **"Vuln report posture"** check that gives the report-shaped view of the vuln
+  data a "why does my vulnerability report have a million rows?" support case
+  needs. From the opt-in `vuln-report/` export it counts the
+  `cluster × namespace × deployment × image × component × CVE` rows a CSV export
+  would produce, the distinct CVEs behind them (the inflation factor), the share
+  in platform/infra namespaces (OpenShift/Kubernetes/ODF — Red Hat's to patch,
+  not the customer's), the fixable percentage, the severity split, and the
+  actionable subset (app namespaces + fixable + Critical/Important). It WARNs
+  when the data is at/over the 1,000,000-row export cap (so CSV reports come back
+  silently **truncated**), approaching it, or dominated by platform namespaces,
+  and suggests scoping reports to a Collection of app namespaces + Fixable +
+  severity ≥ Important, split per cluster. Suppressed (snoozed) CVEs are excluded,
+  matching report behavior.
+
 ## [1.10.1] - 2026-12-14
 
 ### Fixed
