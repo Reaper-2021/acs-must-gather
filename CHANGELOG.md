@@ -13,6 +13,19 @@ clusters. It collects three complementary layers of data: **acs-must-gather**
 `roxctl central debug download-diagnostics` bundle), and **acs-debug-dump**
 (Central's `roxctl central debug dump`, including a 30-second CPU profile).
 
+## [1.10.1] - 2026-12-14
+
+### Fixed
+
+- `acs-analyze` (analyzer-only; host-side tooling, **no image change**): the Sensor
+  connectivity check no longer FAILs on **historical** connection errors when the
+  secured cluster is connected now. It cross-checks Central's live view
+  (`central-clusters.json` `sensorHealthStatus`): if Central currently reports the
+  cluster(s) HEALTHY (and none unhealthy), stale markers (e.g. a Central restart
+  days earlier) are reported as WARN with a "historical" note instead of FAIL.
+  FAIL is preserved when current health cannot be confirmed (central-clusters.json
+  missing) or any cluster is unhealthy.
+
 ## [1.10.0] - 2026-12-14
 
 ### Added Features

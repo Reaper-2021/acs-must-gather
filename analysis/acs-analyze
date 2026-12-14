@@ -382,7 +382,26 @@ def check_collection_errors(adv, rep):
                 sorted(errs)[:12])
 
 
-def check_connectivity(adv, rep):
+def _cluster_health_summary(bundle):
+    """Current secured-cluster health from Central's own view (central-clusters.json).
+
+    Returns (healthy, unhealthy, total). This is Central's live assessment at
+    collection time, so it distinguishes a cluster that is connected *now* from
+    one whose sensor log merely contains historical connection errors.
+    """
+    data = read_json(os.path.join(bundle, "acs-diagnostics", "central-clusters.json"))
+    clusters = data.get("clusters", []) if isinstance(data, dict) else []
+    healthy = unhealthy = 0
+    for c in clusters:
+        hs = (c.get("healthStatus") or {}).get("sensorHealthStatus") or "?"
+        if hs == "HEALTHY":
+            healthy += 1
+        elif hs in ("UNHEALTHY", "DEGRADED", "UNAVAILABLE"):
+            unhealthy += 1
+    return healthy, unhealthy, len(clusters)
+
+
+def check_connectivity(adv, bundle, rep):
     if not adv:
         return
     matches = glob.glob(os.path.join(adv, "secured-cluster-local", "*",
@@ -398,13 +417,25 @@ def check_connectivity(adv, rep):
         ("checking central status over HTTP failed", "network/DNS/Central-down"),
         ("offline mode", "Sensor lost Central and is buffering"),
     ]
+    # The summary greps the whole sensor log, so a resolved blip (e.g. a Central
+    # restart days ago) leaves error markers behind even though the sensor is
+    # connected now. Cross-check Central's live view: if it currently reports the
+    # secured cluster(s) HEALTHY (and none unhealthy), downgrade the historical
+    # markers to WARN instead of FAILing. Keep FAIL when current health cannot be
+    # confirmed (central-clusters.json missing / any cluster unhealthy).
+    healthy, unhealthy, total = _cluster_health_summary(bundle)
+    currently_healthy = total > 0 and unhealthy == 0 and healthy > 0
     for path in matches:
         ns = os.path.basename(os.path.dirname(path))
         txt = read_text(path) or ""
         established = "Established connection to Central" in txt
         hits = sorted({label for marker, label in bad_markers
                        if re.search(re.escape(marker), txt, re.IGNORECASE)})
-        if hits:
+        if hits and currently_healthy:
+            rep.add(f"Sensor connectivity [{ns}]", WARN,
+                    "; ".join(hits)
+                    + " (historical — Central currently reports the secured cluster HEALTHY)")
+        elif hits:
             rep.add(f"Sensor connectivity [{ns}]", FAIL,
                     "; ".join(hits))
         elif established:
@@ -1442,7 +1473,7 @@ def main(argv=None):
     check_clusters(bundle, rep, central_ver)
     check_upgrade_status(bundle, rep)
     check_collection_errors(adv, rep)
-    check_connectivity(adv, rep)
+    check_connectivity(adv, bundle, rep)
     check_certs(adv, rep)
     check_heap(adv, bundle, rep)
     check_goroutines(adv, bundle, rep)
