@@ -225,6 +225,27 @@ must-gather. Disable the whole layer with `GATHER_ADVANCED=false`.
 - **`kev/`** — CISA KEV capped summary (`CISA KEV:true` search + Matcher env/logs).
   Full fleet CVE export with KEV CSV columns remains behind
   `GATHER_ADV_VULN_REPORT=true`.
+- **`compliance/`** — compliance (the v2 suite backed by the OpenShift Compliance
+  Operator) triage, from two sides: Central's v2 compliance API
+  (`/v2/compliance/integrations` — **Compliance Operator integration health per
+  secured cluster**, the first thing to check when scans are missing or stale —
+  plus scan configurations, overall stats, a profiles summary, and a capped
+  scan-results snapshot), and the `openshift-compliance` namespace itself
+  (operator pod logs/events via `oc adm inspect`, the `compliance.openshift.io`
+  config/status CRs — `ScanSettingBinding`, `ScanSetting`, `TailoredProfile`,
+  `ProfileBundle`, `ComplianceSuite`, `ComplianceScan` — a check-result rollup by
+  status with the failing checks listed, and profile/rule catalog counts). The
+  operator namespace lives outside the ACS namespaces, so it is otherwise invisible
+  to the must-gather; override it with `COMPLIANCE_OPERATOR_NS` if relocated.
+- **`integrations/`** — Central-side configuration and health metadata: integration
+  health per integration (`/v1/integrationhealth/*` — image registries, notifiers,
+  external backups, vulnerability definitions, declarative config), discovered
+  clusters, the delegated registry config, vulnerability **report configurations**
+  (`/v2/reports/configurations` + node reports — the scheduled definitions behind
+  "my report did not arrive"), and vulnerability **exceptions**
+  (`/v2/vulnerability-exceptions` — CVE deferrals / false-positive approvals that
+  explain "why is this CVE not showing"). Only health and configuration metadata is
+  requested; integration credentials are never collected.
 
 ## Environment Variables
 
@@ -258,6 +279,8 @@ must-gather. Disable the whole layer with `GATHER_ADVANCED=false`.
 | `GATHER_ADV_VIRTUAL_MACHINES` | Enable VM scanning diagnostics (VSOCK / scraper / `/v2/virtualmachines`) | `true` |
 | `GATHER_ADV_FILE_ACTIVITY` | Enable File Activity Monitoring diagnostics (`fact` / FAM policies/alerts) | `true` |
 | `GATHER_ADV_KEV` | Enable capped CISA KEV search + Matcher evidence | `true` |
+| `GATHER_ADV_COMPLIANCE` | Enable Compliance Operator integration health, scan config/results, and `openshift-compliance` CR collection | `true` |
+| `GATHER_ADV_INTEGRATIONS` | Enable integration health, report configurations & vulnerability exceptions from Central | `true` |
 | `ADV_SC_TIMEOUT` | Timeout per secured-cluster endpoint call (seconds) | `DIAG_TIMEOUT` (`30`) |
 | `ADV_FORENSICS_TIMEOUT` | Timeout per forensics call (seconds) | `DIAG_TIMEOUT` (`30`) |
 | `ADV_SCANNER_V4_TIMEOUT` | Timeout per Scanner V4 endpoint call (seconds) | `DIAG_TIMEOUT` (`30`) |
@@ -272,6 +295,10 @@ must-gather. Disable the whole layer with `GATHER_ADVANCED=false`.
 | `ADV_FAM_ALERT_LIMIT` | Max FILE_ACCESS alerts sampled | `200` |
 | `ADV_KEV_TIMEOUT` | Timeout for CISA KEV search (seconds) | `DIAG_TIMEOUT` (`30`) |
 | `ADV_KEV_SEARCH_LIMIT` | Max CISA KEV search hits | `50` |
+| `ADV_COMPLIANCE_TIMEOUT` | Timeout per compliance API call (seconds) | `DIAG_TIMEOUT` (`30`) |
+| `ADV_COMPLIANCE_RESULT_LIMIT` | Max compliance scan-result / failing-check rows snapshotted | `200` |
+| `COMPLIANCE_OPERATOR_NS` | Namespace the OpenShift Compliance Operator runs in | `openshift-compliance` |
+| `ADV_INTEGRATIONS_TIMEOUT` | Timeout per integrations/report/exception API call (seconds) | `DIAG_TIMEOUT` (`30`) |
 
 ## Analyzing a bundle
 
@@ -340,7 +367,9 @@ advanced-acs-diagnostics/
 ├── feature-flags/                  # /v1/featureflags + RHACS 5.0 CR/env
 ├── virtual-machines/               # VM scanning (VSOCK / scraper / v2 APIs)
 ├── file-activity/                  # File Activity Monitoring (fact / FAM)
-└── kev/                            # CISA KEV capped summary
+├── kev/                            # CISA KEV capped summary
+├── compliance/                     # Compliance Operator health + scan config/results + CRs
+└── integrations/                   # integration health, report configs, CVE exceptions
 ```
 
 First, sanity-check the run itself. A healthy collection has **no `.error` files**:

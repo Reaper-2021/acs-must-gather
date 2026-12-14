@@ -1,0 +1,15 @@
+{
+  "integrations": [
+    {
+      "id": "i-1",
+      "version": "1.6.0",
+      "clusterId": "c-1",
+      "clusterName": "production",
+      "namespace": "openshift-compliance",
+      "statusErrors": [],
+      "operatorInstalled": true,
+      "status": "HEALTHY"
+    }
+  ],
+  "totalCount": 1
+}

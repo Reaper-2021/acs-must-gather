@@ -1,0 +1,189 @@
+#!/bin/bash
+
+# ACS Must-Gather - Advanced: Compliance (Compliance Operator integration)
+#
+# RHACS compliance (the v2 compliance suite backed by the OpenShift Compliance
+# Operator) is GA and a frequent support topic, yet the officially-supported
+# bundle and debug dump describe Central's *health* only - they carry none of the
+# compliance integration status, scan configuration, or scan results a compliance
+# case turns on. This collector fills that gap from two sides:
+#
+#   1. Central's REST API (over a short-lived port-forward, ROX_API_TOKEN or
+#      admin basic-auth) for the fleet-wide compliance view, most importantly the
+#      Compliance Operator integration health per secured cluster.
+#   2. The OpenShift Compliance Operator's own namespace (openshift-compliance by
+#      default) - operator pod logs/events via `oc adm inspect`, plus the
+#      compliance.openshift.io config / status CRs that explain why a scan did or
+#      did not run.
+#
+# Written to advanced-acs-diagnostics/compliance/:
+#   integrations.json              - GET /v2/compliance/integrations (operator health)
+#   scan-configurations.json       - GET /v2/compliance/scan/configurations
+#   scan-stats-overall-cluster.json- GET /v2/compliance/scan/stats/overall/cluster
+#   profiles-summary.json          - GET /v2/compliance/profiles/summary
+#   scan-results.json              - GET /v2/compliance/scan/results (capped)
+#   operator/                      - compliance.openshift.io CRs + check-result rollup
+#   collection-info.txt            - source endpoints + provenance
+#
+# Best-effort and isolated like every advanced sub-collector: any failure writes
+# a .error / collection-error.txt file and the script still exits 0.
+
+# shellcheck source=collection-scripts/common.sh
+source /usr/bin/common.sh
+
+log_msg "--- gather_advanced_compliance: starting ---"
+
+OUT_DIR="${MUST_GATHER_DIR}/advanced-acs-diagnostics/compliance"
+mkdir -p "${OUT_DIR}"
+
+ADV_TIMEOUT="${ADV_COMPLIANCE_TIMEOUT:-${DIAG_TIMEOUT:-30}}"
+# Max compliance scan-result rows to snapshot (bounded on large fleets).
+RESULT_LIMIT="${ADV_COMPLIANCE_RESULT_LIMIT:-200}"
+# Namespace the OpenShift Compliance Operator runs in.
+CO_NS="${COMPLIANCE_OPERATOR_NS:-openshift-compliance}"
+
+# ---------- Central API: fleet-wide compliance view ----------
+if ! discover_central_pod; then
+    log_msg "WARNING: No running Central pod; compliance API skipped."
+    echo "No running Central pod found." > "${OUT_DIR}/collection-error.txt"
+elif ! resolve_central_api_auth; then
+    log_msg "WARNING: Central API credentials unavailable; compliance API skipped."
+    central_api_credentials_error > "${OUT_DIR}/collection-error.txt"
+elif ! start_central_port_forward; then
+    log_msg "WARNING: Port-forward to Central failed; compliance API skipped."
+    echo "Port-forward to Central failed to establish." > "${OUT_DIR}/collection-error.txt"
+else
+    log_msg "Found Central pod: ${CENTRAL_POD} in namespace ${CENTRAL_NS}"
+    write_central_curl_config
+    trap cleanup_central_api_session EXIT
+
+    # fetch <path> <outfile> <label>
+    # GET https://127.0.0.1:<port><path> into <outfile>. Best-effort: on non-200
+    # writes <outfile>.error and returns 1, but never aborts the script. -k is
+    # intentional (self-signed localhost cert).
+    fetch() {
+        local path="$1" outfile="$2" label="${3:-$1}"
+        local http_code
+        http_code=$(timeout "${ADV_TIMEOUT}" \
+            curl -sSk -w '%{http_code}' -o "${outfile}" \
+            --config "${CENTRAL_CURL_CONFIG}" \
+            "https://127.0.0.1:${CENTRAL_LOCAL_PORT}${path}" 2>/dev/null) || http_code="000"
+        if [[ "${http_code}" != "200" ]]; then
+            log_msg "  WARNING: ${label} failed (HTTP ${http_code})"
+            {
+                echo "Failed to fetch ${path}"
+                echo "HTTP status: ${http_code}"
+                echo "(empty/404 may mean no Compliance Operator integration or RHACS < 4.5)"
+            } > "${outfile}.error"
+            rm -f "${outfile}" 2>/dev/null || true
+            return 1
+        fi
+        return 0
+    }
+
+    log_msg "Collecting Compliance Operator integration health from /v2/compliance/integrations"
+    fetch "/v2/compliance/integrations" "${OUT_DIR}/integrations.json" \
+        "compliance integrations" || true
+
+    log_msg "Collecting compliance scan configurations"
+    fetch "/v2/compliance/scan/configurations" "${OUT_DIR}/scan-configurations.json" \
+        "compliance scan configurations" || true
+
+    log_msg "Collecting compliance overall stats"
+    fetch "/v2/compliance/scan/stats/overall/cluster" \
+        "${OUT_DIR}/scan-stats-overall-cluster.json" "compliance overall stats" || true
+
+    log_msg "Collecting compliance profiles summary"
+    fetch "/v2/compliance/profiles/summary" "${OUT_DIR}/profiles-summary.json" \
+        "compliance profiles summary" || true
+
+    log_msg "Collecting capped compliance scan results (limit ${RESULT_LIMIT})"
+    fetch "/v2/compliance/scan/results?query.pagination.limit=${RESULT_LIMIT}" \
+        "${OUT_DIR}/scan-results.json" "compliance scan results" || true
+
+    cleanup_central_api_session
+    trap - EXIT
+fi
+
+# ---------- OpenShift Compliance Operator namespace ----------
+# The operator and its compliance.openshift.io CRs live outside the ACS
+# namespaces, so they are invisible to the rest of the must-gather.
+if resource_exists "namespace/${CO_NS}"; then
+    log_msg "Compliance Operator namespace ${CO_NS} present; collecting operator data"
+    op_dir="${OUT_DIR}/operator"
+    mkdir -p "${op_dir}"
+
+    # Operator pods / logs / events via oc adm inspect (into namespaces/<CO_NS>/).
+    inspect_resource "ns/${CO_NS}"
+
+    # Config + status CRs that explain whether a scan ran. These are small.
+    for kind in scansettings scansettingbindings tailoredprofiles profilebundles \
+                compliancesuites compliancescans; do
+        if oc get "${kind}.compliance.openshift.io" -n "${CO_NS}" -o name &>/dev/null; then
+            oc get "${kind}.compliance.openshift.io" -n "${CO_NS}" -o yaml 2>/dev/null \
+                > "${op_dir}/${kind}.yaml" \
+                || echo "(failed to read ${kind})" > "${op_dir}/${kind}.yaml.error"
+        fi
+    done
+
+    # ComplianceCheckResults can number in the thousands; snapshot a rollup by
+    # status plus the names of FAIL/ERROR checks (capped), not the full catalog.
+    if oc get compliancecheckresults.compliance.openshift.io -n "${CO_NS}" -o name &>/dev/null; then
+        oc get compliancecheckresults.compliance.openshift.io -n "${CO_NS}" -o json 2>/dev/null \
+            | jq --argjson lim "${RESULT_LIMIT}" '{
+                total: (.items | length),
+                by_status: (.items
+                    | group_by(.status // "UNKNOWN")
+                    | map({status: .[0].status, count: length})),
+                failing: [.items[]
+                    | select((.status // "") | test("FAIL|ERROR"; "i"))
+                    | {name: .metadata.name, status: .status,
+                       severity: .severity, instructions: (.instructions // "" | .[0:200])}]
+                    | .[0:$lim]
+              }' > "${op_dir}/checkresults-summary.json" 2>/dev/null \
+            || echo "(failed to summarize check results)" > "${op_dir}/checkresults-summary.json.error"
+    fi
+
+    # Profile / rule catalog counts only (the catalogs themselves are large and
+    # static; counts are enough to confirm a ProfileBundle parsed).
+    {
+        echo "# Compliance Operator catalog counts (namespace ${CO_NS})"
+        echo "# generated: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+        echo
+        for kind in profiles rules; do
+            n=$(oc get "${kind}.compliance.openshift.io" -n "${CO_NS}" \
+                --no-headers 2>/dev/null | wc -l | tr -d ' ')
+            echo "${kind}: ${n:-0}"
+        done
+    } > "${op_dir}/catalog-counts.txt" 2>/dev/null || true
+else
+    log_msg "Compliance Operator namespace ${CO_NS} not found; operator CRs skipped"
+    {
+        echo "Compliance Operator namespace '${CO_NS}' not found."
+        echo "If the operator runs elsewhere, set COMPLIANCE_OPERATOR_NS."
+        echo "A missing operator is itself a finding when compliance scans are expected."
+    } > "${OUT_DIR}/operator.skipped"
+fi
+
+# ---------- Provenance ----------
+{
+    echo "source: RHACS Central v2 compliance API + OpenShift Compliance Operator namespace"
+    echo "collected-at: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    echo "compliance-operator-namespace: ${CO_NS}"
+    echo "scan-result-limit: ${RESULT_LIMIT}"
+    echo
+    echo "endpoints / artifacts:"
+    echo "  integrations.json              <- GET /v2/compliance/integrations"
+    echo "  scan-configurations.json       <- GET /v2/compliance/scan/configurations"
+    echo "  scan-stats-overall-cluster.json<- GET /v2/compliance/scan/stats/overall/cluster"
+    echo "  profiles-summary.json          <- GET /v2/compliance/profiles/summary"
+    echo "  scan-results.json              <- GET /v2/compliance/scan/results (capped)"
+    echo "  operator/                      <- compliance.openshift.io CRs + check rollup"
+    echo
+    echo "notes:"
+    echo "  integrations.json reports Compliance Operator health per secured cluster"
+    echo "  (operatorInstalled, version, status, statusErrors) - the first thing to"
+    echo "  check when compliance scans are missing or stale."
+} > "${OUT_DIR}/collection-info.txt"
+
+log_msg "--- gather_advanced_compliance: complete ---"

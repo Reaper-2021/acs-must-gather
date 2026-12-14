@@ -1,0 +1,158 @@
+#!/bin/bash
+
+# ACS Must-Gather - Advanced: Integration Health, Report & Exception Config
+#
+# Central-side configuration and health metadata that support cases regularly
+# turn on, but that neither the diagnostic bundle nor the debug dump carries:
+#
+#   - Integration health per integration (image registries, notifiers, external
+#     backups, vulnerability definitions, declarative config) - the "is my
+#     registry / Slack / S3 backup actually working?" view.
+#   - Vulnerability report configurations and node report configurations - the
+#     scheduled report definitions behind "my report did not arrive".
+#   - Vulnerability exceptions (CVE deferrals / false-positive approvals) -
+#     "why is this CVE not showing up".
+#   - Discovered clusters and the delegated registry config.
+#
+# Only health and configuration metadata is requested. The endpoints below return
+# status / definitions, NOT integration credentials - Central scrubs secret
+# fields on read, and this collector deliberately avoids the raw integration
+# config endpoints that could echo credential material.
+#
+# Everything is pulled from Central's REST API over a short-lived port-forward
+# (ROX_API_TOKEN or admin basic-auth).
+#
+# Written to advanced-acs-diagnostics/integrations/:
+#   integrationhealth-*.json       - GET /v1/integrationhealth/<kind>
+#   discovered-clusters.json       - GET /v1/discovered-clusters
+#   delegated-registry-config.json - GET /v1/delegatedregistryconfig
+#   report-configurations.json     - GET /v2/reports/configurations
+#   report-node-configurations.json- GET /v2/reports/node/configurations
+#   vulnerability-exceptions.json  - GET /v2/vulnerability-exceptions
+#   collection-info.txt            - source endpoints + provenance
+#
+# Best-effort and isolated like every advanced sub-collector: any failure writes
+# a .error / collection-error.txt file and the script still exits 0.
+
+# shellcheck source=collection-scripts/common.sh
+source /usr/bin/common.sh
+
+log_msg "--- gather_advanced_integrations: starting ---"
+
+OUT_DIR="${MUST_GATHER_DIR}/advanced-acs-diagnostics/integrations"
+mkdir -p "${OUT_DIR}"
+
+ADV_TIMEOUT="${ADV_INTEGRATIONS_TIMEOUT:-${DIAG_TIMEOUT:-30}}"
+
+if ! discover_central_pod; then
+    log_msg "WARNING: No running Central pod; integrations collection skipped."
+    echo "No running Central pod found." > "${OUT_DIR}/collection-error.txt"
+    exit 0
+fi
+log_msg "Found Central pod: ${CENTRAL_POD} in namespace ${CENTRAL_NS}"
+
+if ! resolve_central_api_auth; then
+    log_msg "WARNING: Central API credentials unavailable; integrations collection skipped."
+    central_api_credentials_error > "${OUT_DIR}/collection-error.txt"
+    exit 0
+fi
+
+if ! start_central_port_forward; then
+    log_msg "WARNING: Port-forward to Central failed; integrations collection skipped."
+    echo "Port-forward to Central failed to establish." > "${OUT_DIR}/collection-error.txt"
+    exit 0
+fi
+log_msg "Port-forward established on local port ${CENTRAL_LOCAL_PORT} (PID: ${CENTRAL_PF_PID})"
+
+write_central_curl_config
+trap cleanup_central_api_session EXIT
+
+# fetch <path> <outfile> <label>
+# GET https://127.0.0.1:<port><path> into <outfile>. Best-effort: on non-200
+# writes <outfile>.error and returns 1, but never aborts the script. -k is
+# intentional (self-signed localhost cert).
+fetch() {
+    local path="$1" outfile="$2" label="${3:-$1}"
+    local http_code
+    http_code=$(timeout "${ADV_TIMEOUT}" \
+        curl -sSk -w '%{http_code}' -o "${outfile}" \
+        --config "${CENTRAL_CURL_CONFIG}" \
+        "https://127.0.0.1:${CENTRAL_LOCAL_PORT}${path}" 2>/dev/null) || http_code="000"
+    if [[ "${http_code}" != "200" ]]; then
+        log_msg "  WARNING: ${label} failed (HTTP ${http_code})"
+        {
+            echo "Failed to fetch ${path}"
+            echo "HTTP status: ${http_code}"
+            echo "(HTTP 000 indicates a timeout or transport-level failure)"
+        } > "${outfile}.error"
+        rm -f "${outfile}" 2>/dev/null || true
+        return 1
+    fi
+    return 0
+}
+
+# ---------- 1. Integration health (status only) ----------
+log_msg "Collecting integration health from /v1/integrationhealth/*"
+for kind in imageintegrations notifiers externalbackups vulndefinitions declarativeconfigs; do
+    fetch "/v1/integrationhealth/${kind}" \
+        "${OUT_DIR}/integrationhealth-${kind}.json" "integration health: ${kind}" || true
+done
+
+# ---------- 2. Discovered clusters + delegated registry config ----------
+log_msg "Collecting discovered clusters and delegated registry config"
+fetch "/v1/discovered-clusters" "${OUT_DIR}/discovered-clusters.json" \
+    "discovered clusters" || true
+fetch "/v1/delegatedregistryconfig" "${OUT_DIR}/delegated-registry-config.json" \
+    "delegated registry config" || true
+
+# ---------- 3. Report configurations (vuln + node) ----------
+log_msg "Collecting report configurations from /v2/reports"
+fetch "/v2/reports/configurations" "${OUT_DIR}/report-configurations.json" \
+    "report configurations" || true
+fetch "/v2/reports/node/configurations" "${OUT_DIR}/report-node-configurations.json" \
+    "node report configurations" || true
+
+# ---------- 4. Vulnerability exceptions (CVE deferrals / FP) ----------
+log_msg "Collecting vulnerability exceptions from /v2/vulnerability-exceptions"
+fetch "/v2/vulnerability-exceptions" "${OUT_DIR}/vulnerability-exceptions.json" \
+    "vulnerability exceptions" || true
+
+cleanup_central_api_session
+trap - EXIT
+
+# ---------- Provenance ----------
+{
+    echo "source: RHACS Central REST API (ROX_API_TOKEN or admin basic-auth over port-forward)"
+    echo "central-namespace: ${CENTRAL_NS}"
+    echo "central-pod: ${CENTRAL_POD}"
+    echo "collected-at: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    echo
+    echo "endpoints / artifacts:"
+    echo "  integrationhealth-<kind>.json  <- GET /v1/integrationhealth/<kind>"
+    echo "  discovered-clusters.json       <- GET /v1/discovered-clusters"
+    echo "  delegated-registry-config.json <- GET /v1/delegatedregistryconfig"
+    echo "  report-configurations.json     <- GET /v2/reports/configurations"
+    echo "  report-node-configurations.json<- GET /v2/reports/node/configurations"
+    echo "  vulnerability-exceptions.json  <- GET /v2/vulnerability-exceptions"
+    echo
+    echo "privacy:"
+    echo "  Only integration health/status and report/exception definitions are"
+    echo "  requested. Integration credentials are never collected (Central scrubs"
+    echo "  secret fields on read; raw credential-bearing config endpoints are"
+    echo "  deliberately not called)."
+    echo
+    echo "sizes:"
+    for f in integrationhealth-imageintegrations.json integrationhealth-notifiers.json \
+             integrationhealth-externalbackups.json integrationhealth-vulndefinitions.json \
+             integrationhealth-declarativeconfigs.json discovered-clusters.json \
+             delegated-registry-config.json report-configurations.json \
+             report-node-configurations.json vulnerability-exceptions.json; do
+        if [[ -f "${OUT_DIR}/${f}" ]]; then
+            printf '  %-40s %s bytes\n' "${f}" "$(wc -c < "${OUT_DIR}/${f}" | tr -d ' ')"
+        else
+            printf '  %-40s (not collected)\n' "${f}"
+        fi
+    done
+} > "${OUT_DIR}/collection-info.txt"
+
+log_msg "--- gather_advanced_integrations: complete ---"

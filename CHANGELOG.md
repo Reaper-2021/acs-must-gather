@@ -13,6 +13,39 @@ clusters. It collects three complementary layers of data: **acs-must-gather**
 `roxctl central debug download-diagnostics` bundle), and **acs-debug-dump**
 (Central's `roxctl central debug dump`, including a 30-second CPU profile).
 
+## [1.10.0] - 2026-12-14
+
+### Added Features
+
+- New advanced collectors (default on) that close coverage gaps against current
+  StackRox `master`:
+  - `compliance/` — compliance triage from both sides. Central's v2 compliance
+    API (`/v2/compliance/integrations` for **Compliance Operator integration
+    health per secured cluster**, plus scan configurations, overall stats, a
+    profiles summary, and a capped scan-results snapshot) and the
+    `openshift-compliance` namespace itself (operator pod logs/events via
+    `oc adm inspect`, the `compliance.openshift.io` config/status CRs, a
+    check-result rollup by status with the failing checks listed, and
+    profile/rule catalog counts). The operator namespace is overridable with
+    `COMPLIANCE_OPERATOR_NS`.
+  - `integrations/` — integration health (`/v1/integrationhealth/*` for image
+    registries, notifiers, external backups, vulnerability definitions,
+    declarative config), discovered clusters, delegated registry config,
+    vulnerability **report configurations** (`/v2/reports/configurations` +
+    node reports), and vulnerability **exceptions**
+    (`/v2/vulnerability-exceptions`). Only health and configuration metadata is
+    requested; integration credentials are never collected.
+- `acs-analyze` checks for Compliance Operator integration health / failing
+  compliance checks (`check_compliance`) and integration health / report configs
+  / CVE exceptions (`check_integrations`).
+
+### Technical Changes
+
+- Image version bumped to **1.10.0**.
+- New toggles: `GATHER_ADV_COMPLIANCE`, `GATHER_ADV_INTEGRATIONS`,
+  `ADV_COMPLIANCE_TIMEOUT`, `ADV_COMPLIANCE_RESULT_LIMIT`, `COMPLIANCE_OPERATOR_NS`,
+  `ADV_INTEGRATIONS_TIMEOUT`.
+
 ## [1.9.0] - 2026-12-02
 
 ### Added Features

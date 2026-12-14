@@ -843,6 +843,121 @@ def check_kev(adv, rep):
         rep.add("CISA KEV", SKIP, "KEV artifacts incomplete")
 
 
+def check_compliance(adv, rep):
+    """Compliance Operator integration health + scan configuration presence."""
+    if not adv:
+        return
+    comp_dir = os.path.join(adv, "compliance")
+    if not os.path.isdir(comp_dir):
+        return
+
+    # Compliance Operator integration health per secured cluster.
+    integ = read_json(os.path.join(comp_dir, "integrations.json"))
+    if isinstance(integ, dict):
+        items = integ.get("integrations") or []
+        if not items:
+            rep.add("Compliance integration", WARN,
+                    "no Compliance Operator integration reported by Central")
+        else:
+            unhealthy = []
+            for it in items:
+                name = it.get("clusterName") or it.get("clusterId") or "?"
+                installed = it.get("operatorInstalled")
+                status = it.get("status")
+                errs = it.get("statusErrors") or []
+                if installed is False:
+                    unhealthy.append(f"{name}: operator not installed")
+                elif status not in (None, "HEALTHY", 0):
+                    msg = "; ".join(errs) if errs else str(status)
+                    unhealthy.append(f"{name}: {msg}")
+            if unhealthy:
+                rep.add("Compliance integration", WARN,
+                        f"{len(unhealthy)}/{len(items)} cluster(s) unhealthy",
+                        lines=unhealthy[:10])
+            else:
+                rep.add("Compliance integration", OK,
+                        f"{len(items)} cluster(s), Compliance Operator healthy")
+    elif os.path.exists(os.path.join(comp_dir, "integrations.json.error")):
+        rep.add("Compliance integration", SKIP,
+                "Central compliance API not reachable (see integrations.json.error)")
+
+    # Scan configurations: are any compliance scans actually configured?
+    cfg = read_json(os.path.join(comp_dir, "scan-configurations.json"))
+    if isinstance(cfg, dict):
+        configs = cfg.get("configurations") or []
+        if configs:
+            rep.add("Compliance scans", INFO,
+                    f"{len(configs)} scan configuration(s) defined")
+        else:
+            rep.add("Compliance scans", INFO, "no scan configurations defined")
+
+    # Failing compliance checks from the operator's own CRs (if collected).
+    summ = read_json(os.path.join(comp_dir, "operator", "checkresults-summary.json"))
+    if isinstance(summ, dict):
+        failing = summ.get("failing") or []
+        total = summ.get("total")
+        if failing:
+            lines = [f"{f.get('name')} ({f.get('severity', '?')})" for f in failing[:10]]
+            rep.add("Compliance check results", WARN,
+                    f"{len(failing)} failing check(s) of {total} total",
+                    lines=lines)
+        elif total is not None:
+            rep.add("Compliance check results", OK,
+                    f"{total} check result(s), none failing")
+
+    if os.path.exists(os.path.join(comp_dir, "operator.skipped")):
+        rep.add("Compliance operator", INFO,
+                "openshift-compliance namespace not found (operator CRs skipped)")
+
+
+def check_integrations(adv, rep):
+    """Integration health (registries / notifiers / backups / vuln defs) +
+    report configs + vulnerability exceptions."""
+    if not adv:
+        return
+    int_dir = os.path.join(adv, "integrations")
+    if not os.path.isdir(int_dir):
+        return
+
+    unhealthy = []
+    checked_any = False
+    for kind in ("imageintegrations", "notifiers", "externalbackups",
+                 "vulndefinitions", "declarativeconfigs"):
+        data = read_json(os.path.join(int_dir, f"integrationhealth-{kind}.json"))
+        if not isinstance(data, dict):
+            continue
+        checked_any = True
+        items = (data.get("integrationHealth") or data.get("integrations") or [])
+        for it in items:
+            status = it.get("status")
+            if status not in (None, "HEALTHY", "UNINITIALIZED", 0, 2):
+                name = it.get("name") or it.get("id") or "?"
+                err = it.get("errorMessage") or str(status)
+                unhealthy.append(f"{kind}/{name}: {err}")
+
+    if checked_any:
+        if unhealthy:
+            rep.add("Integration health", WARN,
+                    f"{len(unhealthy)} unhealthy integration(s)",
+                    lines=unhealthy[:10])
+        else:
+            rep.add("Integration health", OK, "no unhealthy integrations reported")
+
+    rep_cfg = read_json(os.path.join(int_dir, "report-configurations.json"))
+    if isinstance(rep_cfg, dict):
+        cfgs = rep_cfg.get("reportConfigs") or rep_cfg.get("configurations") or []
+        rep.add("Report configurations", INFO,
+                f"{len(cfgs)} vulnerability report configuration(s)")
+
+    exc = read_json(os.path.join(int_dir, "vulnerability-exceptions.json"))
+    if isinstance(exc, dict):
+        exceptions = exc.get("exceptions") or []
+        if exceptions:
+            rep.add("CVE exceptions", INFO,
+                    f"{len(exceptions)} vulnerability exception(s) "
+                    "(deferrals / false positives)")
+
+
 # RHACS PostgreSQL databases whose init container prepares a data volume.
 DB_INIT_BASES = ("central-db", "scanner-db", "scanner-v4-db")
 
@@ -1338,6 +1453,8 @@ def main(argv=None):
     check_virtual_machines(adv, rep)
     check_file_activity(adv, rep)
     check_kev(adv, rep)
+    check_compliance(adv, rep)
+    check_integrations(adv, rep)
     check_db_init(adv, rep)
     check_sensor_ip_dup(adv, rep)
     check_image_cves(adv, rep, image_filter=args.image)

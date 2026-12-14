@@ -643,5 +643,91 @@ class ScannerV4OnlyTest(unittest.TestCase):
             self.assertEqual(only.status, ACS.WARN)
 
 
+class ComplianceTest(unittest.TestCase):
+    def test_healthy_integration_is_ok(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            _write_json(os.path.join(adv, "compliance", "integrations.json"),
+                        {"integrations": [{"clusterName": "prod",
+                                           "operatorInstalled": True,
+                                           "status": "HEALTHY",
+                                           "statusErrors": []}]})
+            rep = ACS.Report()
+            ACS.check_compliance(adv, rep)
+            r = [x for x in rep.results if x.name == "Compliance integration"][0]
+            self.assertEqual(r.status, ACS.OK)
+
+    def test_operator_not_installed_warns(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            _write_json(os.path.join(adv, "compliance", "integrations.json"),
+                        {"integrations": [{"clusterName": "prod",
+                                           "operatorInstalled": False,
+                                           "status": "UNHEALTHY",
+                                           "statusErrors": ["operator missing"]}]})
+            rep = ACS.Report()
+            ACS.check_compliance(adv, rep)
+            r = [x for x in rep.results if x.name == "Compliance integration"][0]
+            self.assertEqual(r.status, ACS.WARN)
+
+    def test_failing_checkresults_warn(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            _write_json(os.path.join(adv, "compliance", "operator",
+                                     "checkresults-summary.json"),
+                        {"total": 5, "failing": [
+                            {"name": "ocp4-audit", "status": "FAIL",
+                             "severity": "high"}]})
+            rep = ACS.Report()
+            ACS.check_compliance(adv, rep)
+            r = [x for x in rep.results if x.name == "Compliance check results"][0]
+            self.assertEqual(r.status, ACS.WARN)
+
+    def test_absent_is_silent(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            os.makedirs(adv)
+            rep = ACS.Report()
+            ACS.check_compliance(adv, rep)
+            self.assertEqual(rep.results, [])
+
+
+class IntegrationsTest(unittest.TestCase):
+    def test_unhealthy_integration_warns(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            _write_json(os.path.join(adv, "integrations",
+                                     "integrationhealth-imageintegrations.json"),
+                        {"integrationHealth": [
+                            {"name": "quay", "type": "IMAGE_INTEGRATION",
+                             "status": "UNHEALTHY",
+                             "errorMessage": "401 unauthorized"}]})
+            rep = ACS.Report()
+            ACS.check_integrations(adv, rep)
+            r = [x for x in rep.results if x.name == "Integration health"][0]
+            self.assertEqual(r.status, ACS.WARN)
+
+    def test_healthy_integration_is_ok(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            _write_json(os.path.join(adv, "integrations",
+                                     "integrationhealth-notifiers.json"),
+                        {"integrationHealth": [
+                            {"name": "slack", "status": "HEALTHY",
+                             "errorMessage": ""}]})
+            rep = ACS.Report()
+            ACS.check_integrations(adv, rep)
+            r = [x for x in rep.results if x.name == "Integration health"][0]
+            self.assertEqual(r.status, ACS.OK)
+
+    def test_absent_is_silent(self):
+        with tempfile.TemporaryDirectory() as d:
+            adv = os.path.join(d, "advanced-acs-diagnostics")
+            os.makedirs(adv)
+            rep = ACS.Report()
+            ACS.check_integrations(adv, rep)
+            self.assertEqual(rep.results, [])
+
+
 if __name__ == "__main__":
     unittest.main()

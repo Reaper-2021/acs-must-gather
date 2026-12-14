@@ -1,0 +1,12 @@
+{
+  "integrationHealth": [
+    {
+      "id": "r-1",
+      "name": "quay-registry",
+      "type": "IMAGE_INTEGRATION",
+      "status": "HEALTHY",
+      "errorMessage": "",
+      "lastTimestamp": "2026-12-14T00:00:00Z"
+    }
+  ]
+}
