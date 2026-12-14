@@ -1192,6 +1192,93 @@ def _vuln_is_fixable(vuln):
     return bool(_g(vuln, "fixedBy", "fixed_by"))
 
 
+# RHACS caps a vulnerability report CSV export at this many rows; a report at or
+# near the cap comes back silently truncated.
+REPORT_ROW_CAP = 1_000_000
+
+_PLATFORM_NS_PREFIXES = ("openshift", "kube-")
+_PLATFORM_NS_EXACT = {"kube-system", "kube-public", "kube-node-lease", "default",
+                      "rook-ceph", "openshift-storage"}
+
+
+def _is_platform_namespace(ns):
+    """Namespaces whose image CVEs are Red Hat's to patch via OCP/ODF upgrades,
+    not the customer's: OpenShift / Kubernetes platform and bundled storage."""
+    ns = (ns or "").lower()
+    if ns in _PLATFORM_NS_EXACT:
+        return True
+    return any(ns.startswith(p) for p in _PLATFORM_NS_PREFIXES)
+
+
+def check_vuln_report_posture(adv, rep):
+    """Report-shaped view of the vuln data: how a CSV export would count it, and
+    whether it is dominated by platform noise or would hit the export row cap
+    (= silently truncated). Automates the triage a 'why does my report have a
+    million rows?' support case needs. Reads the opt-in vuln-report export.
+    """
+    if not adv:
+        return
+    path = os.path.join(adv, "vuln-report", "vuln-mgmt-workloads.json")
+    if not os.path.exists(path):
+        return  # opt-in collector didn't run / no data - stay quiet.
+
+    total = 0            # (deployment, image, component, CVE) rows ~ CSV report rows
+    cves = set()
+    plat_rows = fixable_rows = actionable = 0
+    sev_rows = {}
+    for dep, img in _iter_workloads(path):
+        is_plat = _is_platform_namespace(_g(dep, "namespace"))
+        for _comp, vuln in _image_vulns(img):
+            if _g(vuln, "suppressed"):
+                continue  # snoozed - excluded from reports
+            total += 1
+            cve = _g(vuln, "cve")
+            if cve:
+                cves.add(cve)
+            sev = _SEV_SHORT.get(_g(vuln, "severity") or "", "UNKNOWN")
+            fixable = _vuln_is_fixable(vuln)
+            sev_rows[sev] = sev_rows.get(sev, 0) + 1
+            if is_plat:
+                plat_rows += 1
+            if fixable:
+                fixable_rows += 1
+            if (not is_plat) and fixable and sev in ("CRITICAL", "IMPORTANT"):
+                actionable += 1
+
+    if total == 0:
+        return
+
+    distinct = len(cves)
+    inflation = (total / distinct) if distinct else 0.0
+    plat_pct = 100.0 * plat_rows / total
+
+    lines = [
+        f"platform/infra namespaces: {plat_rows:,} rows ({plat_pct:.0f}%)"
+        " - Red Hat patches these via OCP/ODF upgrades, not the customer",
+        f"fixable: {fixable_rows:,} ({100.0 * fixable_rows / total:.0f}%)   "
+        + "  ".join(f"{k}={v:,}" for k, v in
+                    sorted(sev_rows.items(), key=lambda kv: -kv[1])),
+        f"actionable (app ns + fixable + critical/important): {actionable:,}",
+    ]
+    status = INFO
+    if total >= REPORT_ROW_CAP:
+        status = WARN
+        lines.insert(0, f"AT/OVER the {REPORT_ROW_CAP:,}-row report export cap"
+                     " -> CSV reports are TRUNCATED; the real total is higher")
+    elif total >= 0.9 * REPORT_ROW_CAP:
+        status = WARN
+        lines.insert(0, f"approaching the {REPORT_ROW_CAP:,}-row report export"
+                     " cap -> reports risk truncation")
+    elif plat_pct >= 80.0:
+        status = WARN
+        lines.insert(0, "report dominated by platform/infra namespaces")
+    lines.append("tip: scope reports to a Collection of app namespaces + Fixable"
+                 " + severity >= Important, and split per cluster")
+    rep.add("Vuln report posture", status,
+            f"{total:,} report-row findings from {distinct:,} distinct CVE(s)"
+            f" ({inflation:.0f}x inflation)", lines)
+
+
 def check_image_cves(adv, rep, image_filter=None):
     """Summarize image-scan CVE findings; drill into one image with --image."""
     if not adv:
@@ -1489,6 +1576,7 @@ def main(argv=None):
     check_db_init(adv, rep)
     check_sensor_ip_dup(adv, rep)
     check_image_cves(adv, rep, image_filter=args.image)
+    check_vuln_report_posture(adv, rep)
     check_violations(adv, rep)
     check_admin_events(adv, rep)
     check_crashes(adv, bundle, rep)
