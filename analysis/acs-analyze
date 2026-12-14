@@ -382,6 +382,86 @@ def check_collection_errors(adv, rep):
                 sorted(errs)[:12])
 
 
+def check_central_api_health(bundle, rep):
+    """Did the must-gather actually reach Central's API? When the core Central
+    endpoints come back as .error breadcrumbs the whole bundle is missing its
+    Central-side data (cluster list, DB status, diagnostics, debug dump), and the
+    fix - re-collect with a token / check the network path - is not obvious from a
+    pile of empty files. HTTP 000 is a timeout/transport failure, not an auth
+    rejection; this check names that difference so support does not chase 401s.
+    """
+    diag = os.path.join(bundle, "acs-diagnostics")
+    core = [
+        ("central-metadata.json", "/v1/metadata"),
+        ("central-clusters.json", "/v1/clusters"),
+        ("central-db-status.json", "/v1/database/status"),
+        ("central-upgrade-status.json", "/v1/centralhealth/upgradestatus"),
+    ]
+    present, failed = [], []
+    for fn, ep in core:
+        p = os.path.join(diag, fn)
+        has_err = os.path.exists(p + ".error")
+        has_json = os.path.exists(p)
+        size = os.path.getsize(p) if has_json else 0
+        if has_err or (has_json and size == 0):
+            # .error breadcrumb, or an empty stub left behind (older collectors) =
+            # the endpoint was attempted and came back with nothing.
+            failed.append(ep)
+        elif has_json and size > 0:
+            present.append(fn)
+        # neither json nor error => endpoint not attempted; don't count it
+
+    roxctl = []  # roxctl-based diagnostic bundle + debug dump
+    for sub, label in (("acs-diagnostic-bundle", "diagnostic bundle"),
+                       ("acs-debug-dump", "debug dump")):
+        if os.path.exists(os.path.join(bundle, sub, "collection-error.txt")):
+            roxctl.append(label)
+
+    if not present and not failed and not roxctl:
+        return  # no Central-API layer collected at all; nothing to assess
+
+    if not failed and not roxctl:
+        rep.add("Central API reachability", OK,
+                f"Central API reachable ({len(present)}/{len(core)} core "
+                "endpoints collected)")
+        return
+
+    # Classify transport failures (HTTP 000) across every breadcrumb in the bundle.
+    http000 = False
+    for root, _d, files in os.walk(bundle):
+        for f in files:
+            if f.endswith(".error") or f == "collection-error.txt":
+                t = read_text(os.path.join(root, f)) or ""
+                if "000" in t and ("HTTP" in t or "transport" in t.lower()):
+                    http000 = True
+                    break
+        if http000:
+            break
+
+    lines = []
+    if failed:
+        lines.append("failed core endpoints: " + ", ".join(failed))
+    if roxctl:
+        lines.append("also failed: " + ", ".join(roxctl))
+    if http000:
+        lines.append("HTTP 000 = timeout / transport failure (network path to "
+                     "Central, port-forward, or air-gapped egress) - NOT an auth "
+                     "rejection (401/403)")
+    lines.append("fix: re-collect with the latest acs-must-gather and a token: "
+                 "... -- /usr/bin/gather ROX_API_TOKEN=<token>")
+    lines.append("verify the must-gather pod can reach Central:8443 (Central pod "
+                 "Running, service, NetworkPolicy / egress)")
+
+    if not present:
+        rep.add("Central API reachability", FAIL,
+                f"Central API unreachable during collection: all {len(core)} core "
+                "endpoints failed - bundle is missing Central-side data", lines)
+    else:
+        rep.add("Central API reachability", WARN,
+                f"{len(failed)} of {len(core)} core Central endpoint(s) failed"
+                + (f" (+{len(roxctl)} bundle/dump)" if roxctl else ""), lines)
+
+
 def _cluster_health_summary(bundle):
     """Current secured-cluster health from Central's own view (central-clusters.json).
 
@@ -974,12 +1054,6 @@ def check_integrations(adv, rep):
         else:
             rep.add("Integration health", OK, "no unhealthy integrations reported")
 
-    rep_cfg = read_json(os.path.join(int_dir, "report-configurations.json"))
-    if isinstance(rep_cfg, dict):
-        cfgs = rep_cfg.get("reportConfigs") or rep_cfg.get("configurations") or []
-        rep.add("Report configurations", INFO,
-                f"{len(cfgs)} vulnerability report configuration(s)")
-
     exc = read_json(os.path.join(int_dir, "vulnerability-exceptions.json"))
     if isinstance(exc, dict):
         exceptions = exc.get("exceptions") or []
@@ -1208,6 +1282,67 @@ def _is_platform_namespace(ns):
     if ns in _PLATFORM_NS_EXACT:
         return True
     return any(ns.startswith(p) for p in _PLATFORM_NS_PREFIXES)
+
+
+# vulnReportFilters.fixability enum -> human label
+_FIXABILITY = {"BOTH": "fixable + non-fixable", "FIXABLE": "fixable only",
+               "NOT_FIXABLE": "non-fixable only"}
+
+
+def check_report_config_posture(adv, rep):
+    """Audit vulnerability report *configurations* for scope that produces huge /
+    silently-truncated CSV exports: no Collection scope (spans every namespace,
+    platform included), all severities, and non-fixable CVEs included. This is the
+    config-side companion to the 1,000,000-row export cap - it flags the reports
+    that will hit it before a customer ever downloads one.
+    """
+    if not adv:
+        return
+    data = read_json(os.path.join(adv, "integrations",
+                                  "report-configurations.json"))
+    if not isinstance(data, dict):
+        return
+    cfgs = data.get("reportConfigs") or data.get("configurations") or []
+    if not cfgs:
+        return
+
+    at_risk = 0
+    lines = []
+    for cfg in cfgs:
+        name = _g(cfg, "name") or _g(cfg, "id") or "?"
+        filt = _g(cfg, "vulnReportFilters", "vuln_report_filters") or {}
+        scope = _g(cfg, "resourceScope", "resource_scope") or {}
+        coll = _g(scope, "collectionScope", "collection_scope") or {}
+        collid = _g(coll, "collectionId", "collection_id")
+        sevs = _g(filt, "severities") or []
+        fixability = _g(filt, "fixability") or "BOTH"
+
+        flags = []
+        if not collid:
+            flags.append("no Collection scope (all namespaces, incl. platform)")
+        if not sevs or len(sevs) >= 4:
+            flags.append("all severities (incl Low/Moderate)")
+        if fixability == "BOTH":
+            flags.append("includes non-fixable")
+        if flags:
+            at_risk += 1
+
+        sev_short = ",".join(_SEV_SHORT.get(s, s) for s in sevs) if sevs else "ALL"
+        lines.append(
+            f"{name}: scope={'Collection' if collid else 'ALL namespaces'}, "
+            f"severities={sev_short}, {_FIXABILITY.get(fixability, fixability)}"
+            + (f"  <- {'; '.join(flags)}" if flags else ""))
+
+    status = WARN if at_risk else INFO
+    detail = (f"{len(cfgs)} report config(s); {at_risk} at risk of oversized /"
+              " truncated exports" if at_risk
+              else f"{len(cfgs)} report config(s), all scoped")
+    out = lines[:12]
+    if at_risk:
+        out.append("tip: scope each report to a Collection of app namespaces +"
+                   " Fixable + severity >= Important; split per cluster to stay"
+                   " under the 1,000,000-row export cap")
+    rep.add("Report config posture", status, detail, out)
 
 
 def check_vuln_report_posture(adv, rep):
@@ -1559,6 +1694,7 @@ def main(argv=None):
     check_central_db(bundle, rep)
     check_clusters(bundle, rep, central_ver)
     check_upgrade_status(bundle, rep)
+    check_central_api_health(bundle, rep)
     check_collection_errors(adv, rep)
     check_connectivity(adv, bundle, rep)
     check_certs(adv, rep)
@@ -1573,6 +1709,7 @@ def main(argv=None):
     check_kev(adv, rep)
     check_compliance(adv, rep)
     check_integrations(adv, rep)
+    check_report_config_posture(adv, rep)
     check_db_init(adv, rep)
     check_sensor_ip_dup(adv, rep)
     check_image_cves(adv, rep, image_filter=args.image)

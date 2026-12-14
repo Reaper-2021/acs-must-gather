@@ -13,6 +13,32 @@ clusters. It collects three complementary layers of data: **acs-must-gather**
 `roxctl central debug download-diagnostics` bundle), and **acs-debug-dump**
 (Central's `roxctl central debug dump`, including a 30-second CPU profile).
 
+## [1.10.3] - 2026-12-14
+
+### Added
+
+- `acs-analyze` (analyzer-only; host-side tooling, **no image change**): two new
+  checks that make the tool self-diagnose the two failure modes seen in a recent
+  support case.
+  - **"Central API reachability"** — detects when the must-gather could not reach
+    Central during collection. It looks at the core Central endpoints
+    (`/v1/metadata`, `/v1/clusters`, `/v1/database/status`,
+    `/v1/centralhealth/upgradestatus`) plus the roxctl diagnostic bundle and debug
+    dump, treating a `.error` breadcrumb or an empty stub as a failure. If all core
+    endpoints failed it **FAILs** (the bundle is missing all Central-side data); a
+    partial failure **WARNs**. It classifies `HTTP 000` as a timeout/transport
+    failure (network path / port-forward / air-gapped egress) rather than an auth
+    rejection, and recommends re-collecting with the latest tool and
+    `ROX_API_TOKEN`. This turns a pile of empty files into one actionable finding.
+  - **"Report config posture"** — audits vulnerability report *configurations* for
+    scope that produces oversized / silently-truncated CSV exports: no Collection
+    scope (spans every namespace, platform included), all severities, and
+    non-fixable CVEs included. WARNs when any configuration is at risk and
+    suggests scoping to a Collection of app namespaces + Fixable + severity ≥
+    Important, split per cluster. The config-side companion to the
+    1,000,000-row export cap check. (Replaces the previous informational report
+    count in the integration-health check.)
+
 ## [1.10.2] - 2026-12-14
 
 ### Added
