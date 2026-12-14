@@ -34,6 +34,11 @@
 #   gather_advanced_virtual_machines - VM scanning (VSOCK / scraper /v2 APIs).
 #   gather_advanced_file_activity   - File Activity Monitoring (fact / FAM).
 #   gather_advanced_kev             - CISA KEV capped summary (Matcher + search).
+#   gather_advanced_compliance      - Compliance Operator integration health,
+#                                     scan config/results, and openshift-compliance
+#                                     CRs (compliance.openshift.io).
+#   gather_advanced_integrations    - integration health, report configurations,
+#                                     and vulnerability exceptions from Central.
 
 # shellcheck source=collection-scripts/common.sh
 source /usr/bin/common.sh
@@ -72,6 +77,10 @@ mkdir -p "${ADVANCED_DIR}"
     echo "  file-activity/          - File Activity Monitoring: SecuredCluster"
     echo "                            FAM mode, fact sidecar, policies/alerts."
     echo "  kev/                    - CISA KEV capped search + Matcher evidence."
+    echo "  compliance/             - Compliance Operator integration health, scan"
+    echo "                            config/results, and openshift-compliance CRs."
+    echo "  integrations/           - integration health, report configurations,"
+    echo "                            and vulnerability exceptions from Central."
 } > "${ADVANCED_DIR}/README.txt"
 
 PIDS=()
@@ -134,6 +143,18 @@ if [[ "${GATHER_ADV_KEV:-true}" == "true" ]]; then
     /usr/bin/gather_advanced_kev &
     PIDS+=($!)
     log_msg "Launched gather_advanced_kev (PID: ${PIDS[-1]})"
+fi
+
+if [[ "${GATHER_ADV_COMPLIANCE:-true}" == "true" ]]; then
+    /usr/bin/gather_advanced_compliance &
+    PIDS+=($!)
+    log_msg "Launched gather_advanced_compliance (PID: ${PIDS[-1]})"
+fi
+
+if [[ "${GATHER_ADV_INTEGRATIONS:-true}" == "true" ]]; then
+    /usr/bin/gather_advanced_integrations &
+    PIDS+=($!)
+    log_msg "Launched gather_advanced_integrations (PID: ${PIDS[-1]})"
 fi
 
 for pid in "${PIDS[@]}"; do

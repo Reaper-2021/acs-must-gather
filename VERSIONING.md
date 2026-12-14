@@ -15,6 +15,7 @@ defaults to the value of `ACS_MUST_GATHER_VERSION` in
 | Vuln-report env scrub | 1.8.1 | Redact container env values in workloads export |
 | Runtime KEY=VALUE toggles | 1.8.2 | `oc adm must-gather -- /usr/bin/gather GATHER_*=…` |
 | RHACS 5.0 alignment | 1.9.0 | VM scanning, FAM, CISA KEV, central-worker/ocp, V4-only |
+| Compliance & integrations | 1.10.0 | Compliance Operator health + scan config/results, integration health, report configs, CVE exceptions |
 
 ## RHACS minor-version tags
 

@@ -84,7 +84,7 @@ setup_gather_path() {
     "
     [ "$status" -eq 0 ]
     [[ "$output" == *"acs-must-gather"* ]]
-    [[ "$output" == *"1.9.0"* ]]
+    [[ "$output" == *"1.10.0"* ]]
 }
 
 @test "gather_advanced_feature_flags writes fixture-backed featureflags.json" {
@@ -152,6 +152,42 @@ setup_gather_path() {
         test -s \"\${MUST_GATHER_DIR}/advanced-acs-diagnostics/virtual-machines/virtualmachines-summary.json\"
         test -s \"\${MUST_GATHER_DIR}/advanced-acs-diagnostics/virtual-machines/virtualmachines-vms.json\"
         test -f \"\${MUST_GATHER_DIR}/advanced-acs-diagnostics/virtual-machines/guest-roxagent-checklist.txt\"
+    "
+    [ "$status" -eq 0 ]
+}
+
+@test "gather_advanced_compliance writes fixture-backed compliance integrations" {
+    create_mock_oc "central-abc" "s3cret"
+    chmod +x "${MOCKS_DIR}/curl"
+    setup_collector_path "gather_advanced_compliance"
+    run bash -c "
+        export PATH='${TEST_TMPDIR}/usr/bin:${TEST_TMPDIR}/mocks:${MOCKS_DIR}:${PATH}'
+        export ACS_NAMESPACES='stackrox'
+        export MUST_GATHER_DIR='${MUST_GATHER_DIR}'
+        export MOCK_CURL_FIXTURES_DIR='${BATS_TEST_DIRNAME}/fixtures/central-api'
+        export DIAG_TIMEOUT='10'
+        gather_advanced_compliance
+        test -s \"\${MUST_GATHER_DIR}/advanced-acs-diagnostics/compliance/integrations.json\"
+        grep -q operatorInstalled \"\${MUST_GATHER_DIR}/advanced-acs-diagnostics/compliance/integrations.json\"
+        test -f \"\${MUST_GATHER_DIR}/advanced-acs-diagnostics/compliance/collection-info.txt\"
+    "
+    [ "$status" -eq 0 ]
+}
+
+@test "gather_advanced_integrations writes fixture-backed integration health" {
+    create_mock_oc "central-abc" "s3cret"
+    chmod +x "${MOCKS_DIR}/curl"
+    setup_collector_path "gather_advanced_integrations"
+    run bash -c "
+        export PATH='${TEST_TMPDIR}/usr/bin:${TEST_TMPDIR}/mocks:${MOCKS_DIR}:${PATH}'
+        export ACS_NAMESPACES='stackrox'
+        export MUST_GATHER_DIR='${MUST_GATHER_DIR}'
+        export MOCK_CURL_FIXTURES_DIR='${BATS_TEST_DIRNAME}/fixtures/central-api'
+        export DIAG_TIMEOUT='10'
+        gather_advanced_integrations
+        test -s \"\${MUST_GATHER_DIR}/advanced-acs-diagnostics/integrations/integrationhealth-imageintegrations.json\"
+        test -s \"\${MUST_GATHER_DIR}/advanced-acs-diagnostics/integrations/vulnerability-exceptions.json\"
+        grep -q 'credentials are never collected' \"\${MUST_GATHER_DIR}/advanced-acs-diagnostics/integrations/collection-info.txt\"
     "
     [ "$status" -eq 0 ]
 }
